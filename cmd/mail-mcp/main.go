@@ -33,6 +33,7 @@ import (
 func main() {
 	stdio := flag.Bool("stdio", false, "Serve MCP tools over standard input and output")
 	authorize := flag.String("authorize", "", "Authorize a configured Gmail or Outlook.com mailbox")
+	container := flag.Bool("container", false, "Bind the MCP listener to the container interface on port 8081")
 	containerAdmin := flag.Bool("container-admin", false, "Bind the localhost-origin console to the container interface on port 8082")
 	setup := flag.Bool("admin-setup", false, "Issue a one-time token for the first administrator Passkey")
 	probe := flag.String("probe", "", "Check the loopback liveness or readiness endpoint")
@@ -44,13 +45,17 @@ func main() {
 		}
 		return
 	}
+	mcpAddress := "127.0.0.1:8081"
+	if *container {
+		mcpAddress = "0.0.0.0:8081"
+	}
 	consoleAddress := "127.0.0.1:8082"
 	if *containerAdmin {
 		consoleAddress = "0.0.0.0:8082"
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *stdio, *authorize, *setup, consoleAddress); err != nil {
+	if err := run(ctx, *stdio, *authorize, *setup, mcpAddress, consoleAddress); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
 	}
@@ -72,7 +77,7 @@ func probeLoopback(path string) error {
 	return nil
 }
 
-func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleAddress string) error {
+func run(ctx context.Context, stdio bool, authorize string, setup bool, mcpAddress, consoleAddress string) error {
 	if setup && (stdio || authorize != "") {
 		return errors.New("choose a single command mode")
 	}
@@ -83,17 +88,30 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 	if err != nil {
 		return err
 	}
-	var level slog.Level
-	_ = level.UnmarshalText([]byte(cfg.LogLevel))
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	direct := mcpauth.Identity{Principal: mcpauth.DirectPrincipal, Grant: mcpauth.DirectGrant(cfg.Bearer)}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	store, err := postgres.Open(startup, cfg.DatabaseURL, cfg.DBConnections, cfg.EventKey, direct)
-	cancel()
+	defer cancel()
+	store, err := postgres.Open(startup, cfg.DatabaseURL, config.DefaultSettings().DBConnections, cfg.EventKey)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	revision, err := store.Settings(startup)
+	if err != nil {
+		return errors.New("could not load service settings")
+	}
+	settings := revision.Settings
+	policy, err := settings.CallbackPolicy()
+	if err != nil {
+		return err
+	}
+	cancel()
+	store.SetPoolLimit(settings.DBConnections)
+	timeout := time.Duration(settings.TimeoutSeconds) * time.Second
+	heartbeat := time.Duration(settings.HeartbeatSeconds) * time.Second
+	interval := time.Duration(settings.PollSeconds) * time.Second
+	var level slog.Level
+	_ = level.UnmarshalText([]byte(settings.LogLevel))
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	if setup {
 		token, err := admin.SetupToken(ctx, store)
 		if err != nil {
@@ -106,15 +124,15 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 	if err != nil {
 		return err
 	}
-	imap := imapmail.New(cfg.Timeout, cfg.Heartbeat, config.MaxMessage, config.MaxPart, cfg.Connections, cfg.Watchers)
+	imap := imapmail.New(timeout, heartbeat, config.MaxMessage, config.MaxPart, settings.Connections, settings.Watchers)
 	defer imap.Close()
-	smtp := smtpmail.New(cfg.Timeout, cfg.Connections)
+	smtp := smtpmail.New(timeout, settings.Connections)
 	vault, err := postgres.NewProviderVault(store, cfg.ProviderKey)
 	if err != nil {
 		return err
 	}
 	vault.Managed = true
-	mailOAuth := mailauth.New(vault, cfg.Timeout)
+	mailOAuth := mailauth.New(vault, timeout)
 	imap.Tokens, smtp.Tokens = mailOAuth, mailOAuth
 	if authorize != "" {
 		rec, err := directory.Get(ctx, store.DB, authorize, false)
@@ -133,23 +151,18 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 		}
 		return err
 	}
-	eventsEnabled := cfg.Events && cfg.Bearer != ""
-	service := &app.Service{Directory: directory, Mailbox: imap, Sender: smtp, Store: store, Events: eventsEnabled}
+	service := &app.Service{Directory: directory, Mailbox: imap, Sender: smtp, Store: store, Events: true}
 	mcpServer := transport.Server(service)
 	if stdio {
-		return mcpServer.Run(mcpauth.WithIdentity(ctx, direct), &mcp.StdioTransport{})
+		id := mcpauth.Identity{Principal: mcpauth.DirectPrincipal}
+		return mcpServer.Run(mcpauth.WithIdentity(ctx, id), &mcp.StdioTransport{})
 	}
-	var event *events.Service
-	var rpc transport.RPCEvents
-	if eventsEnabled {
-		event = &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(cfg.Timeout, cfg.Heartbeat),
-			Strategy: cfg.Source, Polling: cfg.Polling, PollInterval: cfg.PollInterval, MaxWatchers: cfg.Watchers,
-			Client: webhook.New(cfg.CallbackPolicy, min(cfg.Timeout, 10*time.Second), nil), Log: log}
-		rpc = event
-	}
-	auth := mcpauth.Auth{Bearer: cfg.Bearer}
+	event := &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(timeout, heartbeat),
+		Strategy: settings.Source, Polling: settings.Polling, PollInterval: interval, MaxWatchers: settings.Watchers,
+		Client: webhook.New(policy, min(timeout, 10*time.Second), nil), Log: log}
+	auth := mcpauth.Auth(store.Active)
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", transport.HTTP(mcpServer, rpc, auth, log))
+	mux.Handle("/mcp", transport.HTTP(mcpServer, event, auth, log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		check, stop := context.WithTimeout(r.Context(), 2*time.Second)
@@ -160,8 +173,8 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	if event != nil && cfg.Metrics {
-		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+	if settings.Metrics {
+		mux.Handle("GET /metrics", auth.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			check, stop := context.WithTimeout(r.Context(), 2*time.Second)
 			defer stop()
 			var data bytes.Buffer
@@ -171,7 +184,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 			}
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 			_, _ = data.WriteTo(w)
-		})
+		})))
 	}
 	_, consolePort, err := net.SplitHostPort(consoleAddress)
 	if err != nil {
@@ -181,17 +194,15 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, consoleA
 	if err != nil {
 		return err
 	}
-	servers := []*http.Server{httpServer(cfg.Listen, mux), httpServer(consoleAddress, console.Handler())}
+	servers := []*http.Server{httpServer(mcpAddress, mux), httpServer(consoleAddress, console.Handler())}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	workers := make(chan struct{})
 	go func() {
 		defer close(workers)
-		if event != nil {
-			event.Run(runCtx)
-		}
+		event.Run(runCtx)
 	}()
-	log.Info("MCP service started", "events", eventsEnabled)
+	log.Info("MCP service started")
 	err = serve(ctx, servers)
 	stop()
 	<-workers

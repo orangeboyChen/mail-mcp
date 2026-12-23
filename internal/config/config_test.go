@@ -4,84 +4,55 @@ import (
 	"encoding/base64"
 	"os"
 	"regexp"
-	"strings"
 	"testing"
-	"time"
 
 	. "github.com/onsi/gomega"
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
 )
 
-func reset(t *testing.T) {
-	t.Helper()
-	for _, name := range []string{
-		"MAIL_MCP_LISTEN", "MAIL_MCP_BEARER_TOKEN", "MAIL_MCP_EVENT_SOURCE", "MAIL_MCP_LOG_LEVEL", "MAIL_MCP_EVENTS",
-		"MAIL_MCP_POLLING_FALLBACK", "MAIL_MCP_METRICS", "MAIL_MCP_TIMEOUT", "MAIL_MCP_HEARTBEAT", "MAIL_MCP_POLL_INTERVAL",
-		"MAIL_MCP_CONNECTIONS", "MAIL_MCP_WATCHERS", "MAIL_MCP_DB_CONNECTIONS", "MCP_EVENTS_ALLOWED_CIDRS",
-	} {
-		t.Setenv(name, "")
-	}
-	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
-	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-}
-
-func TestConfigDefaultsAndSeparateEncryptionKeys(t *testing.T) {
-	reset(t)
+func TestBootstrapConfiguration(t *testing.T) {
 	g := NewWithT(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", "")
+	_, err := Load()
+	g.Expect(err).To(MatchError(ContainSubstring("DATABASE_URL")))
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", "bad")
+	_, err = Load()
+	g.Expect(err).To(MatchError(ContainSubstring("ENCRYPTION_KEY")))
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	c, err := Load()
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(c.Listen).To(Equal("127.0.0.1:8081"))
-	g.Expect(c.Timeout).To(Equal(15 * time.Second))
-	g.Expect(c.Events).To(BeTrue())
 	g.Expect(c.EventKey).To(HaveLen(32))
 	g.Expect(c.ProviderKey).To(HaveLen(32))
 	g.Expect(c.ProviderKey).NotTo(Equal(c.EventKey))
-	t.Setenv("MAIL_MCP_LISTEN", "0.0.0.0:8081")
-	t.Setenv("MAIL_MCP_BEARER_TOKEN", strings.Repeat("a", 32))
-	t.Setenv("MAIL_MCP_EVENT_SOURCE", "eas")
-	t.Setenv("MAIL_MCP_POLLING_FALLBACK", "true")
-	t.Setenv("MAIL_MCP_METRICS", "true")
-	t.Setenv("MAIL_MCP_LOG_LEVEL", "debug")
-	t.Setenv("MCP_EVENTS_ALLOWED_CIDRS", "198.18.0.0/15, 2001:db8::/32")
-	updated, err := Load()
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(updated.EventKey).To(Equal(c.EventKey))
-	g.Expect(updated.ProviderKey).To(Equal(c.ProviderKey))
-	g.Expect(updated.CallbackPolicy).To(HaveLen(2))
-	g.Expect(updated.Events && updated.Polling && updated.Metrics).To(BeTrue())
 }
 
-func TestConfigRejectsMalformedValues(t *testing.T) {
-	for _, tt := range []struct{ key, value, reason string }{
-		{"MAIL_MCP_DATABASE_URL", "", "MAIL_MCP_DATABASE_URL"},
-		{"MAIL_MCP_ENCRYPTION_KEY", "bad", "MAIL_MCP_ENCRYPTION_KEY"},
-		{"MAIL_MCP_LISTEN", "hostname:8081", "literal IP"},
-		{"MAIL_MCP_LISTEN", "0.0.0.0:8081", "requires MAIL_MCP_BEARER_TOKEN"},
-		{"MAIL_MCP_BEARER_TOKEN", "short", "32 through 512"},
-		{"MAIL_MCP_BEARER_TOKEN", strings.Repeat("a", 32) + " ", "without spaces"},
-		{"MAIL_MCP_EVENT_SOURCE", "random", "MAIL_MCP_EVENT_SOURCE"},
-		{"MAIL_MCP_LOG_LEVEL", "trace", "MAIL_MCP_LOG_LEVEL"},
-		{"MAIL_MCP_EVENTS", "maybe", "MAIL_MCP_EVENTS"},
-		{"MAIL_MCP_TIMEOUT", "fast", "MAIL_MCP_TIMEOUT"},
-		{"MAIL_MCP_HEARTBEAT", "9s", "MAIL_MCP_HEARTBEAT"},
-		{"MAIL_MCP_POLL_INTERVAL", "2h", "MAIL_MCP_POLL_INTERVAL"},
-		{"MAIL_MCP_CONNECTIONS", "0", "MAIL_MCP_CONNECTIONS"},
-		{"MAIL_MCP_WATCHERS", "abc", "MAIL_MCP_WATCHERS"},
-		{"MAIL_MCP_DB_CONNECTIONS", "300", "MAIL_MCP_DB_CONNECTIONS"},
-		{"MCP_EVENTS_ALLOWED_CIDRS", "invalid", "MCP_EVENTS_ALLOWED_CIDRS"},
+func TestSettingsValidation(t *testing.T) {
+	g := NewWithT(t)
+	settings := DefaultSettings()
+	g.Expect(settings.Validate()).To(Succeed())
+	settings.CallbackCIDRs = "198.18.0.0/15, 2001:db8::/32"
+	policy, err := settings.CallbackPolicy()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(policy).To(HaveLen(2))
+	for _, tt := range []struct {
+		edit   func(*Settings)
+		detail string
+	}{
+		{func(s *Settings) { s.Source = "unsupported" }, "event source"},
+		{func(s *Settings) { s.LogLevel = "trace" }, "log level"},
+		{func(s *Settings) { s.HeartbeatSeconds = 9 }, "heartbeat"},
+		{func(s *Settings) { s.TimeoutSeconds = 0 }, "timeout"},
+		{func(s *Settings) { s.PollSeconds = 3601 }, "poll interval"},
+		{func(s *Settings) { s.Connections = 65 }, "mail connections"},
+		{func(s *Settings) { s.Watchers = 0 }, "folder watchers"},
+		{func(s *Settings) { s.DBConnections = 3 }, "database connections"},
+		{func(s *Settings) { s.CallbackCIDRs = "invalid" }, "CIDR"},
 	} {
-		t.Run(tt.key+"/"+tt.reason, func(t *testing.T) {
-			reset(t)
-			t.Setenv(tt.key, tt.value)
-			_, err := Load()
-			NewWithT(t).Expect(err).To(MatchError(ContainSubstring(tt.reason)))
-		})
+		settings := DefaultSettings()
+		tt.edit(&settings)
+		g.Expect(settings.Validate()).To(MatchError(ContainSubstring(tt.detail)))
 	}
-	reset(t)
-	t.Setenv("MAIL_MCP_DB_CONNECTIONS", "3")
-	t.Setenv("MAIL_MCP_BEARER_TOKEN", strings.Repeat("b", 32))
-	_, err := Load()
-	NewWithT(t).Expect(err).To(MatchError(ContainSubstring("at least four")))
 }
 
 func TestMailboxProviderConfiguration(t *testing.T) {

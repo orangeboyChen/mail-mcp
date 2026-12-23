@@ -30,6 +30,7 @@ type mailboxCheck interface {
 }
 
 type Server struct {
+	store        *postgres.Store
 	db           *gorm.DB
 	directory    *postgres.Directory
 	imap         mailboxCheck
@@ -58,7 +59,7 @@ func New(origin string, store *postgres.Store, directory *postgres.Directory, im
 	if err != nil {
 		return nil, errors.New("cannot configure the administration Passkey origin")
 	}
-	return &Server{db: store.DB, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine,
+	return &Server{store: store, db: store.DB, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine,
 		host: host, origin: origin, secure: u.Scheme == "https"}, nil
 }
 
@@ -76,6 +77,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/passkeys/login/begin", s.beginPasskey(false))
 	mux.HandleFunc("POST /admin/api/passkeys/login/finish", s.finishPasskey(false))
 	mux.HandleFunc("POST /admin/api/logout", s.logout)
+	mux.HandleFunc("GET /admin/api/settings", s.signedIn(s.settings))
+	mux.HandleFunc("PUT /admin/api/settings", s.signedIn(s.saveSettings))
+	mux.HandleFunc("POST /admin/api/settings/token", s.signedIn(s.generateToken))
+	mux.HandleFunc("DELETE /admin/api/settings/token", s.signedIn(s.revokeToken))
 	mux.HandleFunc("GET /admin/api/mailboxes", s.signedIn(s.listMailboxes))
 	mux.HandleFunc("POST /admin/api/mailboxes", s.signedIn(s.createMailbox))
 	mux.HandleFunc("GET /admin/api/mailboxes/{id}/folders", s.signedIn(s.listFolders))

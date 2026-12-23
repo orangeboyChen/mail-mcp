@@ -34,7 +34,7 @@ func ParsePolicy(raw string) (Policy, error) {
 	for _, s := range strings.Split(raw, ",") {
 		p, err := netip.ParsePrefix(strings.TrimSpace(s))
 		if err != nil {
-			return nil, errors.New("MCP_EVENTS_ALLOWED_CIDRS contains an invalid prefix")
+			return nil, errors.New("trusted callback CIDRs contain an invalid prefix")
 		}
 		if p.Addr().Is4In6() {
 			if p.Bits() < 96 {

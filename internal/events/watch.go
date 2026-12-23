@@ -114,7 +114,11 @@ func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, w postgres.Watch, la
 		if _, ok := account.Access[sub.Principal]; !ok {
 			continue
 		}
-		if !s.Store.Active(sub.Identity()) {
+		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
+		if err != nil {
+			return err
+		}
+		if !active {
 			continue
 		}
 		first, err := s.Store.FirstUID(ctx, tx, sub.ID, w)
@@ -196,7 +200,11 @@ func (s *Service) Run(ctx context.Context) {
 	defer ticker.Stop()
 	overCapacity := false
 	for ctx.Err() == nil {
-		targets, err := s.Store.Targets(ctx)
+		enabled, err := s.Store.EventsEnabled(ctx)
+		var targets []postgres.AuthTarget
+		if err == nil && enabled {
+			targets, err = s.Store.Targets(ctx)
+		}
 		if err != nil {
 			s.Log.Warn("watcher target lookup failed")
 		}
@@ -206,7 +214,7 @@ func (s *Service) Run(ctx context.Context) {
 			if err != nil || !ok || len(a.NotificationFolders(t.Folder)) == 0 {
 				continue
 			}
-			if s.Store.Active(t.Identity) {
+			if granted, err := s.Store.Active(ctx, t.Identity); err == nil && granted {
 				active[t.Target] = a
 			}
 		}

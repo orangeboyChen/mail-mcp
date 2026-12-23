@@ -2,24 +2,10 @@ services:
   mail:
     build:
       context: ..
-    command: ["-container-admin"]
+    command: ["-container", "-container-admin"]
     environment:
       MAIL_MCP_DATABASE_URL: ${MAIL_MCP_DATABASE_URL:?Set a PostgreSQL URL reachable by the container}
       MAIL_MCP_ENCRYPTION_KEY: ${MAIL_MCP_ENCRYPTION_KEY:?Set a base64-encoded 32-byte encryption key}
-      MAIL_MCP_BEARER_TOKEN: ${MAIL_MCP_BEARER_TOKEN:?Set a direct MCP bearer token}
-      MAIL_MCP_LISTEN: "0.0.0.0:8081"
-      MAIL_MCP_EVENTS: ${MAIL_MCP_EVENTS:-true}
-      MAIL_MCP_EVENT_SOURCE: ${MAIL_MCP_EVENT_SOURCE:-auto}
-      MAIL_MCP_POLLING_FALLBACK: ${MAIL_MCP_POLLING_FALLBACK:-false}
-      MAIL_MCP_POLL_INTERVAL: ${MAIL_MCP_POLL_INTERVAL:-1m}
-      MAIL_MCP_HEARTBEAT: ${MAIL_MCP_HEARTBEAT:-4m}
-      MAIL_MCP_TIMEOUT: ${MAIL_MCP_TIMEOUT:-15s}
-      MAIL_MCP_CONNECTIONS: ${MAIL_MCP_CONNECTIONS:-8}
-      MAIL_MCP_WATCHERS: ${MAIL_MCP_WATCHERS:-8}
-      MAIL_MCP_DB_CONNECTIONS: ${MAIL_MCP_DB_CONNECTIONS:-12}
-      MAIL_MCP_LOG_LEVEL: ${MAIL_MCP_LOG_LEVEL:-info}
-      MAIL_MCP_METRICS: ${MAIL_MCP_METRICS:-false}
-      MCP_EVENTS_ALLOWED_CIDRS: ${MCP_EVENTS_ALLOWED_CIDRS:-}
     ports:
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:8082:8082"

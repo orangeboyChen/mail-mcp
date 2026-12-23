@@ -61,7 +61,7 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	}
 	e := newEvents()
 	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
-	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, mcpauth.Auth{Bearer: bearer}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, store.Active, log))
 	call := func(method string, args map[string]string) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), gw.URL+"/mcp", method, map[string]any{
 			"name": events.Name, "arguments": args, "delivery": map[string]string{"mode": "webhook", "url": hook.URL,

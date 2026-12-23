@@ -32,9 +32,7 @@ func RequestID(ctx context.Context) string {
 	return id
 }
 
-type Auth struct {
-	Bearer string
-}
+type Auth func(context.Context, Identity) (bool, error)
 
 func CredentialEqual(a, b string) bool {
 	x, y := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
@@ -44,13 +42,20 @@ func CredentialEqual(a, b string) bool {
 func (a Auth) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Values("Authorization")
-		if a.Bearer != "" && len(auth) == 1 {
+		if len(auth) == 1 {
 			scheme, value, _ := strings.Cut(auth[0], " ")
-			if strings.EqualFold(scheme, "Bearer") && len(value) <= 512 && CredentialEqual(value, a.Bearer) {
-				r.Header.Del("Authorization")
-				ctx := WithIdentity(r.Context(), Identity{DirectPrincipal, DirectGrant(a.Bearer)})
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
+			if strings.EqualFold(scheme, "Bearer") && value != "" && len(value) <= 512 {
+				id := Identity{DirectPrincipal, DirectGrant(value)}
+				active, err := a(r.Context(), id)
+				if err != nil {
+					http.Error(w, "Authentication unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if active {
+					r.Header.Del("Authorization")
+					next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
+					return
+				}
 			}
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")

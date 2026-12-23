@@ -113,11 +113,24 @@ func available(id mcpauth.Identity, accounts []mail.Account) bool {
 }
 
 func (s *Service) Available(ctx context.Context, id mcpauth.Identity) bool {
+	enabled, err := s.Store.EventsEnabled(ctx)
+	if err != nil || !enabled {
+		return false
+	}
 	accounts, err := s.accounts(ctx)
 	return err == nil && available(id, accounts)
 }
 
 func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method string, raw json.RawMessage) (any, *RPCError) {
+	if method != "events/unsubscribe" {
+		enabled, err := s.Store.EventsEnabled(ctx)
+		if err != nil {
+			return nil, rpcError(-32603, "Event settings unavailable")
+		}
+		if !enabled {
+			return nil, rpcError(-32601, "Events are disabled")
+		}
+	}
 	all, err := s.accounts(ctx)
 	if err != nil {
 		return nil, rpcError(-32603, "Mailbox configuration storage unavailable")
@@ -184,7 +197,11 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 	var problem *RPCError
 	var expires time.Time
 	err = s.Store.SubscriptionTx(ctx, subID, func(tx *gorm.DB) error {
-		if !s.Store.Active(id) {
+		active, err := s.Store.ActiveTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !active {
 			problem = rpcError(-32601, "Authorization is no longer active")
 			return nil
 		}
@@ -198,7 +215,11 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 		now := time.Now().UTC()
 		reset := old.ID != "" && !old.Expires.After(now)
 		if old.ID != "" && !reset && old.Grant != id.Grant {
-			reset = !s.Store.Active(old.Identity())
+			active, err := s.Store.ActiveTx(ctx, tx, old.Identity())
+			if err != nil {
+				return err
+			}
+			reset = !active
 		}
 		sub := postgres.Subscription{ID: subID, Principal: id.Principal, Grant: id.Grant, URL: target, Filters: filters}
 		if old.ID != "" && !reset {
@@ -300,7 +321,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 		return nil, &RPCError{
 			Code: -32000, Message: "Mail watcher capacity exceeded",
 			Data: map[string]any{"reason": "watcher_capacity", "limit": s.watcherLimit(),
-				"detail": "Narrow the account or folder filter, or ask the operator to raise MAIL_MCP_WATCHERS on all replicas."},
+				"detail": "Narrow the account or folder filter, or ask the operator to raise the Folder watchers limit in the console and restart all replicas."},
 		}
 	}
 	if err != nil {
@@ -338,8 +359,22 @@ func (s *Service) post(ctx context.Context, phase string, sub postgres.Subscript
 }
 
 func (s *Service) Deliver(ctx context.Context) (bool, error) {
-	return s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
-		active := s.Store.Active(d.Identity())
+	enabled, err := s.Store.EventsEnabled(ctx)
+	if err != nil || !enabled {
+		return false, err
+	}
+	worked, err := s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
+		enabled, err := s.Store.EventsEnabledTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return errPaused
+		}
+		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
+		if err != nil {
+			return err
+		}
 		a, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
 		if err != nil {
 			return err
@@ -379,6 +414,12 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		}
 		return s.Store.Finish(ctx, tx, d, delay)
 	})
+	if errors.Is(err, errPaused) {
+		return false, nil
+	}
+	return worked, err
 }
+
+var errPaused = errors.New("event delivery paused")
 
 var errLease = errors.New("no active watcher lease")

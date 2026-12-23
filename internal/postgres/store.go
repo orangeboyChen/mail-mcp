@@ -21,10 +21,9 @@ import (
 )
 
 type Store struct {
-	DB     *gorm.DB
-	pool   *sql.DB
-	direct mcpauth.Identity
-	seal   cipher.AEAD
+	DB   *gorm.DB
+	pool *sql.DB
+	seal cipher.AEAD
 }
 
 func connect(ctx context.Context, url string) (*gorm.DB, error) {
@@ -36,7 +35,7 @@ func connect(ctx context.Context, url string) (*gorm.DB, error) {
 	return db.WithContext(ctx), nil
 }
 
-func Open(ctx context.Context, url string, max int, key []byte, direct mcpauth.Identity) (*Store, error) {
+func Open(ctx context.Context, url string, max int, key []byte) (*Store, error) {
 	db, err := connect(ctx, url)
 	if err != nil {
 		return nil, err
@@ -47,7 +46,7 @@ func Open(ctx context.Context, url string, max int, key []byte, direct mcpauth.I
 	}
 	pool.SetMaxOpenConns(max)
 	pool.SetMaxIdleConns(max)
-	s := &Store{DB: db.WithContext(context.Background()), pool: pool, direct: direct}
+	s := &Store{DB: db.WithContext(context.Background()), pool: pool}
 	if err := migrate(db); err != nil {
 		pool.Close()
 		return nil, errors.New("cannot migrate PostgreSQL schema")
@@ -76,9 +75,12 @@ func migrate(db *gorm.DB) error {
 		if err := Lock(tx, "schema"); err != nil {
 			return err
 		}
-		return tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
+		if err := tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
 			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{},
-			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{})
+			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}); err != nil {
+			return err
+		}
+		return initializeSettings(tx)
 	})
 }
 
@@ -149,9 +151,9 @@ func (s *Store) Decrypt(id string, encrypted []byte) ([]byte, error) {
 	return decrypt(s.seal, id, encrypted)
 }
 
-func (s *Store) Active(id mcpauth.Identity) bool {
-	return id.Principal == s.direct.Principal && id.Grant != "" && s.direct.Grant != "" &&
-		mcpauth.CredentialEqual(id.Grant, s.direct.Grant)
+func (s *Store) SetPoolLimit(max int) {
+	s.pool.SetMaxOpenConns(max)
+	s.pool.SetMaxIdleConns(max)
 }
 
 type Target struct{ Account, Folder string }

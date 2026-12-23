@@ -148,7 +148,7 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	defer hook.Close()
 	e := &events.Service{Store: db, Accounts: accounts, IMAP: adapter, MaxWatchers: 3, Client: hook.Client(), Log: log}
 	svc := &app.Service{Accounts: accounts, Mailbox: adapter, Store: db}
-	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, mcpauth.Auth{Bearer: bearer}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, db.Active, log))
 	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	reply := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
 		"name": "list_accounts", "arguments": map[string]string{}, "_meta": meta}, true)
@@ -343,7 +343,7 @@ func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 	a := mail.Account{ID: "test-oauth", User: "test@example.invalid", Address: "test@example.invalid", Provider: mail.ProviderGmail,
 		OAuth: mail.OAuthClient{ID: "client-gmail"}, SMTPTLS: mail.SMTPStartTLS}
 	g.Expect(s.Exchange(ctx, a, "code", "verifier", func(context.Context, mail.AccessToken) error { return nil })).To(Succeed())
-	other, err := postgres.Open(ctx, store.DB.Dialector.(*pgdriver.Dialector).DSN, 4, nil, mcpauth.Identity{})
+	other, err := postgres.Open(ctx, store.DB.Dialector.(*pgdriver.Dialector).DSN, 4, nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	defer other.Close()
 	vaultReplica, err := postgres.NewProviderVault(other, key)
@@ -457,7 +457,7 @@ func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 	e := &events.Service{Store: store, Directory: dir, IMAP: adapter, Idle: adapter, Strategy: "imap-idle", MaxWatchers: 2,
 		Client: hook.Client(), Log: log}
 	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
-	h := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, mcpauth.Auth{Bearer: bearer}, log))
+	h := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, store.Active, log))
 	id := mcpauth.Identity{Principal: principal, Grant: grant}
 	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	call := func(method string, params map[string]any) map[string]json.RawMessage {

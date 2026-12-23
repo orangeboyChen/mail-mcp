@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"net"
 	"net/mail"
 	"net/url"
@@ -14,22 +13,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
-	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 type Config struct {
-	Listen, DatabaseURL, Bearer          string
-	Source, LogLevel                     string
-	Events, Polling, Metrics             bool
-	EventKey, ProviderKey                []byte
-	Timeout, Heartbeat, PollInterval     time.Duration
-	Connections, Watchers, DBConnections int
-	CallbackPolicy                       webhook.Policy
+	DatabaseURL           string
+	EventKey, ProviderKey []byte
 }
 
 const (
@@ -79,82 +71,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	c.Bearer = os.Getenv("MAIL_MCP_BEARER_TOKEN")
-	if c.Bearer != "" && (len(c.Bearer) < 32 || len(c.Bearer) > 512 || strings.ContainsFunc(c.Bearer, unicode.IsSpace) ||
-		strings.ContainsFunc(c.Bearer, unicode.IsControl)) {
-		return c, errors.New("MAIL_MCP_BEARER_TOKEN must contain 32 through 512 bytes without spaces or control characters")
-	}
-	c.Listen = env("MAIL_MCP_LISTEN", "127.0.0.1:8081")
-	host, _, err := net.SplitHostPort(c.Listen)
-	ip := net.ParseIP(host)
-	if err != nil || ip == nil {
-		return c, errors.New("MAIL_MCP_LISTEN must be a literal IP and port")
-	}
-	if !ip.IsLoopback() && c.Bearer == "" {
-		return c, errors.New("a non-loopback MCP listener requires MAIL_MCP_BEARER_TOKEN")
-	}
-	c.Source = env("MAIL_MCP_EVENT_SOURCE", "auto")
-	switch c.Source {
-	case "auto", "imap-idle", "eas":
-	default:
-		return c, errors.New("MAIL_MCP_EVENT_SOURCE must be auto, imap-idle, or eas")
-	}
-	c.LogLevel = env("MAIL_MCP_LOG_LEVEL", "info")
-	switch c.LogLevel {
-	case "debug", "info", "warn", "error":
-	default:
-		return c, errors.New("invalid MAIL_MCP_LOG_LEVEL")
-	}
-	for _, entry := range []struct {
-		name, fallback string
-		target         *bool
-	}{
-		{"MAIL_MCP_EVENTS", "true", &c.Events}, {"MAIL_MCP_POLLING_FALLBACK", "false", &c.Polling}, {"MAIL_MCP_METRICS", "false", &c.Metrics},
-	} {
-		*entry.target, err = strconv.ParseBool(env(entry.name, entry.fallback))
-		if err != nil {
-			return c, fmt.Errorf("invalid %s", entry.name)
-		}
-	}
-	for _, entry := range []struct {
-		name, value string
-		target      *time.Duration
-		min, max    time.Duration
-	}{
-		{"MAIL_MCP_TIMEOUT", "15s", &c.Timeout, time.Second, 2 * time.Minute},
-		{"MAIL_MCP_HEARTBEAT", "4m", &c.Heartbeat, 10 * time.Second, 20 * time.Minute},
-		{"MAIL_MCP_POLL_INTERVAL", "1m", &c.PollInterval, 10 * time.Second, time.Hour},
-	} {
-		*entry.target, err = time.ParseDuration(env(entry.name, entry.value))
-		if err != nil || *entry.target < entry.min || *entry.target > entry.max {
-			return c, fmt.Errorf("invalid %s", entry.name)
-		}
-	}
-	for _, entry := range []struct {
-		name          string
-		fallback, max int
-		target        *int
-	}{
-		{"MAIL_MCP_CONNECTIONS", 8, 64, &c.Connections}, {"MAIL_MCP_WATCHERS", 8, 64, &c.Watchers},
-		{"MAIL_MCP_DB_CONNECTIONS", 12, 100, &c.DBConnections},
-	} {
-		*entry.target, err = strconv.Atoi(env(entry.name, strconv.Itoa(entry.fallback)))
-		if err != nil || *entry.target < 1 || *entry.target > entry.max {
-			return c, fmt.Errorf("invalid %s", entry.name)
-		}
-	}
-	if c.Events && c.Bearer != "" && c.DBConnections < 4 {
-		return c, errors.New("events require at least four PostgreSQL connections")
-	}
-	c.CallbackPolicy, err = webhook.ParsePolicy(os.Getenv("MCP_EVENTS_ALLOWED_CIDRS"))
-	return c, err
-}
-
-func env(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
+	return c, nil
 }
 
 func validPrincipal(s string) bool {

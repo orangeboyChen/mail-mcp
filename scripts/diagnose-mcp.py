@@ -2,8 +2,8 @@
 """Check HTTPS, direct bearer authentication, and both generations of MCP discovery."""
 
 import argparse
+import getpass
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse
@@ -87,11 +87,13 @@ def diagnose(endpoint, token):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("endpoint")
+    parser.add_argument("--token-file", type=argparse.FileType("r"),
+                        help="read the MCP token from a private file")
     args = parser.parse_args()
-    token = os.environ.get("MAIL_MCP_BEARER_TOKEN")
-    if not token:
-        parser.error("set MAIL_MCP_BEARER_TOKEN to the configured MCP bearer token")
     try:
+        token = args.token_file.read().strip() if args.token_file else getpass.getpass("MCP token: ").strip()
+        if not token:
+            parser.error("generate an MCP token in Settings")
         diagnose(args.endpoint, token)
     except (RuntimeError, urllib.error.URLError, ValueError, KeyError) as error:
         sys.exit(f"Diagnostic failed: {error}")

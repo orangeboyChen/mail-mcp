@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"io"
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,14 +19,10 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 )
 
-func configure(t *testing.T, listen string) {
+func configure(t *testing.T) {
 	t.Helper()
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	t.Setenv("MAIL_MCP_EVENTS", "true")
-	t.Setenv("MAIL_MCP_METRICS", "false")
-	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
-	t.Setenv("MAIL_MCP_LISTEN", listen)
 }
 
 func address(t *testing.T) string {
@@ -46,16 +42,27 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
 			addr, adminAddress := address(t), address(t)
-			configure(t, addr)
+			configure(t)
 			t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
+			const bearer = "synthetic-test-bearer-0000000000000"
 			if authenticated {
-				t.Setenv("MAIL_MCP_METRICS", "true")
-				t.Setenv("MAIL_MCP_BEARER_TOKEN", strings.Repeat("a", 32))
+				cfg, err := config.Load()
+				g.Expect(err).NotTo(HaveOccurred())
+				store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
+				g.Expect(err).NotTo(HaveOccurred())
+				defer store.Close()
+				g.Expect(store.SetTokenGrant(t.Context(), mcpauth.DirectGrant(bearer))).To(Succeed())
+				settings, err := store.Settings(t.Context())
+				g.Expect(err).NotTo(HaveOccurred())
+				settings.Settings.Metrics = true
+				_, err = store.SaveSettings(t.Context(), settings)
+				g.Expect(err).NotTo(HaveOccurred())
 			}
+
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- run(ctx, false, "", false, adminAddress) }()
+			go func() { done <- run(ctx, false, "", false, addr, adminAddress) }()
 			client := &http.Client{Timeout: time.Second}
 			get := func(host, path string) int {
 				resp, err := client.Get("http://" + host + path)
@@ -73,7 +80,15 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(get("localhost:"+port, "/admin/api/session")).To(Equal(200))
 			if authenticated {
-				g.Expect(get(addr, "/metrics")).To(Equal(200))
+				g.Expect(get(addr, "/metrics")).To(Equal(401))
+				req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/metrics", nil)
+				g.Expect(err).NotTo(HaveOccurred())
+				req.Header.Set("Authorization", "Bearer "+bearer)
+				resp, err := client.Do(req)
+				g.Expect(err).NotTo(HaveOccurred())
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				g.Expect(resp.StatusCode).To(Equal(200))
 			} else {
 				g.Expect(get(addr, "/metrics")).To(Equal(404))
 			}
@@ -85,12 +100,10 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 
 func TestStartupAndProbes(t *testing.T) {
 	g := NewWithT(t)
-	configure(t, "invalid")
-	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("DATABASE_URL")))
+	configure(t)
+	g.Expect(run(t.Context(), false, "", false, address(t), address(t))).To(MatchError(ContainSubstring("DATABASE_URL")))
 	t.Setenv("MAIL_MCP_DATABASE_URL", "invalid database url")
-	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("literal IP")))
-	t.Setenv("MAIL_MCP_LISTEN", "127.0.0.1:0")
-	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("configuration")))
+	g.Expect(run(t.Context(), false, "", false, address(t), address(t))).To(MatchError(ContainSubstring("configuration")))
 	g.Expect(probeLoopback("other")).To(MatchError(ContainSubstring("invalid probe")))
 	local, err := net.Listen("tcp", "127.0.0.1:8081")
 	if err != nil {
@@ -112,13 +125,12 @@ func TestStartupAndProbes(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	g.Expect(err).NotTo(HaveOccurred())
 	defer l.Close()
-	t.Setenv("MAIL_MCP_LISTEN", l.Addr().String())
-	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("address already in use")))
+	g.Expect(run(t.Context(), false, "", false, l.Addr().String(), address(t))).To(MatchError(ContainSubstring("address already in use")))
 }
 
 func TestStdioAtEOF(t *testing.T) {
 	g := NewWithT(t)
-	configure(t, "127.0.0.1:0")
+	configure(t)
 	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
 	in, writer, err := os.Pipe()
 	g.Expect(err).NotTo(HaveOccurred())
@@ -127,24 +139,24 @@ func TestStdioAtEOF(t *testing.T) {
 	original := os.Stdin
 	defer func() { os.Stdin = original }()
 	os.Stdin = in
-	g.Expect(run(t.Context(), true, "", false, address(t))).To(Succeed())
+	g.Expect(run(t.Context(), true, "", false, address(t), address(t))).To(Succeed())
 }
 
 func TestSetupAndMailboxAuthorizationFromDatabase(t *testing.T) {
 	g := NewWithT(t)
-	configure(t, "127.0.0.1:0")
+	configure(t)
 	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
 	ctx := t.Context()
 	adminAddress := address(t)
-	g.Expect(run(ctx, true, "", true, adminAddress)).To(MatchError(ContainSubstring("single command")))
-	g.Expect(run(ctx, true, "qq", false, adminAddress)).To(MatchError(ContainSubstring("choose stdio")))
-	g.Expect(run(ctx, false, "unknown", false, adminAddress)).To(MatchError(postgres.ErrMailboxMissing))
+	g.Expect(run(ctx, true, "", true, address(t), adminAddress)).To(MatchError(ContainSubstring("single command")))
+	g.Expect(run(ctx, true, "qq", false, address(t), adminAddress)).To(MatchError(ContainSubstring("choose stdio")))
+	g.Expect(run(ctx, false, "unknown", false, address(t), adminAddress)).To(MatchError(postgres.ErrMailboxMissing))
 	f, err := os.CreateTemp(t.TempDir(), "setup")
 	g.Expect(err).NotTo(HaveOccurred())
 	defer f.Close()
 	stdout := os.Stdout
 	os.Stdout = f
-	err = run(ctx, false, "", true, adminAddress)
+	err = run(ctx, false, "", true, address(t), adminAddress)
 	os.Stdout = stdout
 	g.Expect(err).NotTo(HaveOccurred())
 	raw, err := os.ReadFile(f.Name())
@@ -153,19 +165,19 @@ func TestSetupAndMailboxAuthorizationFromDatabase(t *testing.T) {
 
 	cfg, err := config.Load()
 	g.Expect(err).NotTo(HaveOccurred())
-	store, err := postgres.Open(ctx, cfg.DatabaseURL, 4, cfg.EventKey, mcpauth.Identity{})
+	store, err := postgres.Open(ctx, cfg.DatabaseURL, 4, cfg.EventKey)
 	g.Expect(err).NotTo(HaveOccurred())
 	defer store.Close()
 	dir, err := postgres.NewDirectory(store, cfg.ProviderKey)
 	g.Expect(err).NotTo(HaveOccurred())
 	_, err = dir.Create(ctx, mail.Account{ID: "qq"}, true)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(run(ctx, false, "qq", false, adminAddress)).To(MatchError(ContainSubstring("does not use OAuth")))
+	g.Expect(run(ctx, false, "qq", false, address(t), adminAddress)).To(MatchError(ContainSubstring("does not use OAuth")))
 	_, err = dir.Create(ctx, mail.Account{ID: "gmail", Provider: "gmail", OAuth: mail.OAuthClient{ID: "client"}}, true)
 	g.Expect(err).NotTo(HaveOccurred())
 	occupied, err := net.Listen("tcp4", "127.0.0.1:53682")
 	if err == nil {
 		defer occupied.Close()
-		g.Expect(run(ctx, false, "gmail", false, adminAddress)).To(MatchError(ContainSubstring("loopback mailbox authorization port")))
+		g.Expect(run(ctx, false, "gmail", false, address(t), adminAddress)).To(MatchError(ContainSubstring("loopback mailbox authorization port")))
 	}
 }

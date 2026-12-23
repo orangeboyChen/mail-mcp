@@ -37,6 +37,10 @@ func (s *Service) runScopeSync(ctx context.Context) {
 }
 
 func (s *Service) syncScopes(ctx context.Context) error {
+	enabled, err := s.Store.EventsEnabled(ctx)
+	if err != nil || !enabled {
+		return err
+	}
 	accounts, err := s.accounts(ctx)
 	if err != nil {
 		return err
@@ -78,7 +82,11 @@ func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) 
 		if err != nil || sub.ID == "" || !sub.Expires.After(time.Now()) {
 			return err
 		}
-		if !s.Store.Active(sub.Identity()) {
+		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
+		if err != nil {
+			return err
+		}
+		if !active {
 			return nil
 		}
 		existing, err := s.Store.ExistingTargets(ctx, tx, id)

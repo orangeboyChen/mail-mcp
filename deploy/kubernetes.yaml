@@ -42,9 +42,7 @@ spec:
           envFrom:
             - secretRef:
                 name: mail-mcp-settings
-          env:
-            - name: MAIL_MCP_LISTEN
-              value: "0.0.0.0:8081"
+          args: ["-container"]
           readinessProbe:
             exec:
               command: [/mail-mcp, -probe, readyz]

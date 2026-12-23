@@ -26,7 +26,9 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 	var b bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&b, nil))
 	bearer := strings.Repeat("test", 8)
-	base := mcpauth.Auth{Bearer: bearer}
+	base := mcpauth.Auth(func(_ context.Context, id mcpauth.Identity) (bool, error) {
+		return id.Grant == mcpauth.DirectGrant(bearer), nil
+	})
 	server := Server(&app.Service{})
 	handler := HTTP(server, nil, base, log)
 	for _, tt := range []struct {

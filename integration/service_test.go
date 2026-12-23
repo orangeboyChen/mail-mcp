@@ -51,10 +51,10 @@ var grant = mcpauth.DirectGrant(bearer)
 
 func openTestStore(t *testing.T, dsn, token string) *postgres.Store {
 	t.Helper()
-	s, err := postgres.Open(t.Context(), dsn, 12, bytes.Repeat([]byte{5}, 32),
-		mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(token)})
+	s, err := postgres.Open(t.Context(), dsn, 12, bytes.Repeat([]byte{5}, 32))
 	NewWithT(t).Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() { _ = s.Close() })
+	NewWithT(t).Expect(s.SetTokenGrant(t.Context(), mcpauth.DirectGrant(token))).To(Succeed())
 	return s
 }
 
@@ -255,13 +255,24 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	}
 	e := makeEvents()
 	svc := &app.Service{Accounts: e.Accounts, Mailbox: a, Store: store, Events: true}
-	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, mcpauth.Auth{Bearer: bearer}, logger))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, store.Active, logger))
 	endpoint := gw.URL + "/mcp"
 	call := func(m string, p any, modern bool) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), endpoint, m, p, modern)
 	}
 	legacy := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "synthetic", "version": "1"}}
 	meta := map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}}
+	settings, err := store.Settings(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	settings.Settings.Events = false
+	settings, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(string(call("initialize", legacy, false)["result"])).NotTo(ContainSubstring("events"))
+	g.Expect(string(call("server/discover", meta, true)["result"])).NotTo(ContainSubstring("events"))
+	g.Expect(string(call("events/list", meta, true)["error"])).To(ContainSubstring("Events are disabled"))
+	settings.Settings.Events = true
+	settings, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(string(call("initialize", legacy, false)["result"])).To(ContainSubstring(`"events":{}`))
 	modern := string(call("server/discover", meta, true)["result"])
 	g.Expect(modern).To(ContainSubstring(`"events":{}`))
@@ -331,7 +342,17 @@ func TestMailEventsEndToEnd(t *testing.T) {
 		Table("mail_mcp_outbox").Update("next_attempt", time.Now().Add(-time.Second)).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	restarted := makeEvents()
+	settings.Settings.Events = false
+	settings, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
 	ok, err := restarted.Deliver(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ok).To(BeFalse())
+	g.Expect(count()).To(Equal(1))
+	settings.Settings.Events = true
+	_, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
+	ok, err = restarted.Deliver(t.Context())
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeTrue())
 	_, attempts := receiver.snapshot()
@@ -365,9 +386,17 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(string(attempts[2].Body)).To(ContainSubstring((mail.Location{Account: "qq", Folder: "INBOX", Epoch: pending.UIDValidity, UID: uint32(pending.UID)}).ID()))
 
 	unsub := map[string]any{"name": events.Name, "arguments": map[string]string{"subject": "incident", "sender": "sender@"}, "delivery": map[string]string{"url": callback.URL + "/hook"}}
+	settings, err = store.Settings(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	settings.Settings.Events = false
+	settings, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
 	for range 2 {
 		g.Expect(string(call("events/unsubscribe", unsub, true)["result"])).To(Equal("{}"))
 	}
+	settings.Settings.Events = true
+	_, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(subscribe(receiver.initial, "incident", callback.URL+"/revoked")["result"]).NotTo(BeNil())
 	inbound(t, user, "INBOX", "revoked", "incident suppressed by revocation")
 	w, leased, err = store.Lease(t.Context(), w.Target, "after-revoke", time.Minute)
@@ -380,7 +409,17 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeTrue())
 	g.Expect(count()).To(Equal(3))
-	g.Expect(newStore.Active(mcpauth.Identity{Principal: principal, Grant: grant})).To(BeFalse())
+	active, err := newStore.Active(t.Context(), mcpauth.Identity{Principal: principal, Grant: grant})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(active).To(BeFalse())
+
+	g.Expect(store.DB.WithContext(t.Context()).Migrator().RenameTable("mail_mcp_settings", "unavailable_settings")).To(Succeed())
+	current := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant("rotated")}
+	_, problem := restarted.Request(t.Context(), current, "events/list", nil)
+	g.Expect(problem).To(HaveField("Code", -32603))
+	worked, err := restarted.Deliver(t.Context())
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(worked).To(BeFalse())
 }
 
 func TestIMAPToolOperationsAndSafeMove(t *testing.T) {
@@ -567,7 +606,7 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	account.SMTP = address
 	appSvc := &app.Service{Accounts: []mail.Account{account}, Mailbox: a, Store: s, Events: true, Sender: adapter}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gw := mcpEndpoint(t, transport.HTTP(transport.Server(appSvc), nil, mcpauth.Auth{Bearer: bearer}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(appSvc), nil, s.Active, log))
 	call := func(name string, args any) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
 			"name": name, "arguments": args, "_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}},
@@ -957,7 +996,9 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	_, err = zero.Decrypt("sub_A", sealed)
 	g.Expect(err).To(HaveOccurred())
 	for _, id := range []mcpauth.Identity{{Principal: principal}, {Principal: "other", Grant: mcpauth.DirectGrant(bearer)}} {
-		g.Expect(s.Active(id)).To(BeFalse())
+		active, err := s.Active(ctx, id)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(active).To(BeFalse())
 	}
 	g.Expect(s.Clean(ctx)).To(Succeed())
 	target := postgres.Target{Account: "qq", Folder: "INBOX"}

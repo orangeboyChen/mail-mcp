@@ -57,7 +57,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func adminFixture(t *testing.T) (*Server, *postgres.Store, *checkStub) {
 	t.Helper()
 	g := NewWithT(t)
-	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil, mcpauth.Identity{})
+	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() { _ = s.Close() })
 	dir, err := postgres.NewDirectory(s, make([]byte, 32))
@@ -505,4 +505,79 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	update(400)
 	next.Notifications.Folders = []string{"\n"}
 	update(400)
+}
+
+func TestConsoleSettingsAndMCPToken(t *testing.T) {
+	g := NewWithT(t)
+	s, store, _ := adminFixture(t)
+	ctx := t.Context()
+	session := testSession(t, s)
+	const path = "/admin/api/settings"
+	visitor := &testBrowser{t, s.Handler(), map[string]*http.Cookie{}}
+	visitor.send("GET", path, nil, 401)
+	visitor.send("POST", path+"/token", map[string]any{}, 401)
+	first := parse[settingsView](t, session.send("GET", path, nil, 200))
+	g.Expect(first.Settings.Events).To(BeTrue())
+	g.Expect(first.TokenConfigured).To(BeFalse())
+	session.send("PUT", path, map[string]any{"unknown": true}, 400)
+	bad := first.SettingsRevision
+	bad.Settings.Watchers = 0
+	session.send("PUT", path, bad, 400)
+	next := first.SettingsRevision
+	next.Settings.Events = false
+	next.Settings.Metrics = true
+	next.Settings.Watchers = 15
+	saved := parse[postgres.SettingsRevision](t, session.send("PUT", path, next, 200))
+	g.Expect(saved.Version).To(Equal(first.Version + 1))
+	g.Expect(saved.Settings).To(Equal(next.Settings))
+	session.send("PUT", path, next, 409)
+	enabled, err := store.EventsEnabled(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(enabled).To(BeFalse())
+
+	active := func(token string) bool {
+		ok, err := store.Active(ctx, mcpauth.Identity{Principal: mcpauth.DirectPrincipal, Grant: mcpauth.DirectGrant(token)})
+		g.Expect(err).NotTo(HaveOccurred())
+		return ok
+	}
+	token := parse[map[string]string](t, session.send("POST", path+"/token", map[string]any{}, 200))["token"]
+	g.Expect(token).To(HaveLen(43))
+	g.Expect(active(token)).To(BeTrue())
+	view := session.send("GET", path, nil, 200)
+	g.Expect(view.Body.String()).NotTo(ContainSubstring(token))
+	g.Expect(parse[settingsView](t, view).TokenConfigured).To(BeTrue())
+
+	rotated := parse[map[string]string](t, session.send("POST", path+"/token", map[string]any{}, 200))["token"]
+	g.Expect(rotated).NotTo(Equal(token))
+	g.Expect(active(token)).To(BeFalse())
+	g.Expect(active(rotated)).To(BeTrue())
+	session.send("DELETE", path+"/token", map[string]any{}, 204)
+	g.Expect(active(rotated)).To(BeFalse())
+}
+
+func TestConsoleSettingsAndMCPTokenFailClosedWhenStorageUnavailable(t *testing.T) {
+	g := NewWithT(t)
+	s, store, _ := adminFixture(t)
+	ctx := t.Context()
+	browser := testSession(t, s)
+	const path = "/admin/api/settings"
+	settings := parse[settingsView](t, browser.send("GET", path, nil, 200))
+	token := parse[map[string]string](t, browser.send("POST", path+"/token", map[string]any{}, 200))["token"]
+
+	g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_access_token", "unavailable_access_token")).To(Succeed())
+	browser.send("GET", path, nil, 503)
+	browser.send("POST", path+"/token", map[string]any{}, 503)
+	browser.send("DELETE", path+"/token", map[string]any{}, 503)
+	request := httptest.NewRequest("POST", "/mcp", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	mcpauth.Auth(store.Active).Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("MCP allowed access without the token store")
+	})).ServeHTTP(response, request)
+	g.Expect(response.Code).To(Equal(503))
+	g.Expect(response.Body.String()).NotTo(ContainSubstring(token))
+
+	g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_settings", "unavailable_settings")).To(Succeed())
+	browser.send("GET", path, nil, 503)
+	browser.send("PUT", path, settings.SettingsRevision, 503)
 }

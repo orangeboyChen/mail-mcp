@@ -26,7 +26,9 @@ func TestBearerAuthentication(t *testing.T) {
 	} {
 		t.Run(tt.title, func(t *testing.T) {
 			g := NewWithT(t)
-			handler := (Auth{Bearer: tt.configured}).Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := (Auth(func(_ context.Context, id Identity) (bool, error) {
+				return id.Grant == DirectGrant(tt.configured), nil
+			})).Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				g.Expect(r.Header.Get("Authorization")).To(BeEmpty())
 				g.Expect(From(r.Context())).To(Equal(Identity{DirectPrincipal, DirectGrant(token)}))
 				w.WriteHeader(200)

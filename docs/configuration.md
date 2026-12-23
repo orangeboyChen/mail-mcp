@@ -1,27 +1,33 @@
 # Configuration
 
-The root [.env.example](../.env.example) lists every supported service setting. Only the database URL and encryption key are required for the local console. HTTP MCP access additionally requires a bearer token. Mailbox details are entered in the console.
+Copy [.env.example](../.env.example) and provide the two values Mail MCP needs before it can open PostgreSQL. All service settings and credentials are managed in the Passkey console.
 
-| Environment variable | Default and behavior |
+| Environment variable | Purpose |
 | --- | --- |
-| `MAIL_MCP_DATABASE_URL` | Required PostgreSQL URL. Use TLS with certificate verification across networks. |
-| `MAIL_MCP_ENCRYPTION_KEY` | Required base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
-| `MAIL_MCP_BEARER_TOKEN` | Required for every HTTP MCP request, including loopback. Use 32 to 512 bytes without whitespace. With an empty value, local management and stdio are available and HTTP MCP returns 401. |
-| `MAIL_MCP_LISTEN` | `127.0.0.1:8081`. A non-loopback address requires a bearer token. The sample container binds the MCP listener to the container interface. |
-| `MAIL_MCP_EVENTS` | `true`. HTTP events are available when a bearer token is configured and the client can access a mailbox. |
-| `MAIL_MCP_EVENT_SOURCE` | `auto`. Also accepts `imap-idle` and `eas`. Auto tries IDLE and can switch to configured EAS after unsupported or unreliable IDLE. |
-| `MAIL_MCP_POLLING_FALLBACK` | `false`. Enables explicitly logged IMAP polling after push setup fails. |
-| `MAIL_MCP_POLL_INTERVAL` | `1m`, range 10 seconds to 1 hour. |
-| `MAIL_MCP_HEARTBEAT` | `4m`, range 10 seconds to 20 minutes. IDLE renewal and requested EAS heartbeat. |
-| `MAIL_MCP_TIMEOUT` | `15s`, range 1 second to 2 minutes. Mail network timeout. Callback attempts are capped at 10 seconds. |
-| `MAIL_MCP_CONNECTIONS` | `8`, range 1 to 64. Concurrent mail connections per operation adapter. |
-| `MAIL_MCP_WATCHERS` | `8`, range 1 to 64. Total active account and folder targets across replicas. Use the same value on every replica. |
-| `MAIL_MCP_DB_CONNECTIONS` | `12`, range 1 to 100. HTTP events require at least four connections. |
-| `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
-| `MAIL_MCP_METRICS` | `false`. Enables Prometheus metrics when HTTP events are enabled. |
-| `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for trusted webhook egress. For an intentional transparent-proxy Fake-IP route, set `198.18.0.0/15`. |
+| `MAIL_MCP_DATABASE_URL` | PostgreSQL URL. Use TLS with certificate verification across networks. |
+| `MAIL_MCP_ENCRYPTION_KEY` | Base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
 
-The management listener uses `http://localhost:8082/admin/`. The container example binds it to the container interface with `-container-admin` and publishes the port only on host loopback. See the [management setup](administration.md).
+The console is available at `http://localhost:8082/admin/`. The MCP listener uses port 8081. Both bind to loopback by default. The deployment examples set the bindings needed by the container. [Deployment guide](deployment.md)
+
+## Service settings
+
+Open **Settings** in the console. The MCP access token is displayed once when generated. Rotation or revocation takes effect across replicas for new requests. The incoming-mail event switch also takes effect across replicas without a restart.
+
+Advanced settings are loaded at startup. Restart replicas after changing these values.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| Event source | Auto | Prefer IMAP IDLE. Auto can switch to the mailbox's configured EAS endpoint. |
+| Polling fallback | Off | Explicitly permits indexed IMAP polling if push is unavailable. |
+| Poll interval | 60 seconds | Used by the polling fallback. |
+| Push heartbeat | 240 seconds | IMAP IDLE renewal and requested EAS heartbeat. |
+| Network timeout | 15 seconds | Mail operation timeout. Webhook attempts are capped at 10 seconds. |
+| Mail connections | 8 | Concurrent mail connections per operation adapter. |
+| Folder watchers | 8 | Maximum distinct active mailbox and folder targets across replicas. |
+| Database connections | 12 | Maximum PostgreSQL connections per replica. |
+| Log level | Info | Minimum level for structured service logs. |
+| Prometheus metrics | Off | Enables authenticated metrics on `/metrics`. |
+| Trusted callback CIDRs | Empty | Comma-separated network exceptions for webhook delivery. For an intentional transparent-proxy Fake-IP route, use `198.18.0.0/15`. |
 
 ## Mailbox settings
 

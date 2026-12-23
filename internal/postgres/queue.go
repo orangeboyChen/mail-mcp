@@ -59,7 +59,10 @@ func (s *Store) CheckWatcherCapacity(ctx context.Context, tx *gorm.DB, limit int
 		}
 		active, known := checked[t.Identity]
 		if !known {
-			active = s.Active(t.Identity)
+			active, err = s.ActiveTx(ctx, tx, t.Identity)
+			if err != nil {
+				return err
+			}
 			checked[t.Identity] = active
 		}
 		if active {
