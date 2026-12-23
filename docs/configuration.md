@@ -28,6 +28,12 @@ Use the root [.env.example](../.env.example) as the starting point for process a
 | `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
 | `MAIL_MCP_METRICS` | `false`. Enables Prometheus exposition on the backend's `/metrics` with events enabled. Keep it on the private listener. |
 
+## OAuth sidecar startup password
+
+Compose and Kubernetes set `ADMIN_GENERATE_PASSWORD=true` on the patched OAuth sidecar. The standalone sidecar defaults it to `false`. For a standalone deployment, set the flag to `true` to let the sidecar generate its OAuth login password and print it once on first startup. PostgreSQL retains the bcrypt hash across restarts. An explicitly configured `ADMIN_PASSWORD_HASH` takes precedence in either mode and must be a valid bcrypt hash with cost 12 through 16. [Gateway deployment](deployment.md#compose-and-kubernetes)
+
+## Mailbox configuration
+
 The default deployments start with an empty mailbox list. Add addresses and provider credentials in the Passkey console. To seed the console or run without it, use a private copy of [accounts.example.json](../deploy/accounts.example.json) and set `MAIL_MCP_ACCOUNTS_FILE`. For one-time console imports, the database becomes the source of mailbox configuration afterward.
 
 Each account has `id`, `address`, optional `display_name` and `user` (both default to the address), and an `access` map keyed by MCP principal. The admin console generates IDs for newly added mailboxes. The map values can enable `organize` and `send`. Set `drafts` and `trash` to exact IMAP folder names. Reconfigure server-side to add or revoke access, and roll all replicas together so they use consistent rules.
