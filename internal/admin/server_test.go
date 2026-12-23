@@ -23,9 +23,9 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/config"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 	"gorm.io/gorm"
@@ -57,7 +57,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func adminFixture(t *testing.T) (*Server, *postgres.Store, *checkStub) {
 	t.Helper()
 	g := NewWithT(t)
-	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil, "", "", gateway.Identity{})
+	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() { _ = s.Close() })
 	dir, err := postgres.NewDirectory(s, make([]byte, 32))
@@ -255,7 +255,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	s, store, checker := adminFixture(t)
 	b := testSession(t, s)
 	account := config.AccountInput{ID: "qq", Provider: "qq", Address: "qq@example.invalid", AuthorizationCode: "fixture-private-code",
-		Access: map[string]mail.Permissions{"local:admin": {}}}
+		Access: map[string]mail.Permissions{"direct": {}}}
 	input := mailboxInput{Account: account, Enabled: true}
 	b.send("POST", "/admin/api/mailboxes", map[string]string{"invalid": "field"}, 400)
 	created := b.send("POST", "/admin/api/mailboxes", input, 201)
@@ -298,7 +298,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	b.send("POST", "/admin/api/mailboxes", input, 409)
 
 	oauth := config.AccountInput{ID: "outlook", Provider: "outlook", Address: "mock@example.invalid", OAuth: mail.OAuthClient{ID: "mock-client"},
-		Access: map[string]mail.Permissions{"local:admin": {Send: true}}}
+		Access: map[string]mail.Permissions{"direct": {Send: true}}}
 	out := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: oauth, Enabled: true}, 201))
 	g.Expect(out.Linked).To(BeFalse())
 	target := parse[map[string]string](t, b.send("POST", "/admin/api/mailboxes/outlook/authorize", map[string]any{}, 200))["url"]
@@ -394,7 +394,7 @@ func TestRetiredAuthorizationCannotOverwriteUpdatedMailbox(t *testing.T) {
 	s, store, _ := adminFixture(t)
 	b := testSession(t, s)
 	input := config.AccountInput{ID: "gmail", Provider: "gmail", Address: "mock@example.invalid", OAuth: mail.OAuthClient{ID: "first-client", Secret: "fixture"},
-		Access: map[string]mail.Permissions{"local:admin": {}}}
+		Access: map[string]mail.Permissions{"direct": {}}}
 	created := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: input, Enabled: true}, 201))
 	begin := func() string {
 		target := parse[map[string]string](t, b.send("POST", "/admin/api/mailboxes/gmail/authorize", map[string]any{}, 200))["url"]
@@ -437,7 +437,7 @@ func TestAdminRejectsBadChangesAndShowsAssets(t *testing.T) {
 	account.Address = "valid@example.invalid"
 	account.IMAP = "imap.example.invalid:993"
 	account.SMTP = "smtp.example.invalid:465"
-	account.Access = map[string]mail.Permissions{"local:admin": {}}
+	account.Access = map[string]mail.Permissions{"direct": {}}
 	created := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: account, Enabled: true}, 201))
 	account.User = created.User
 	account.SMTPTLS = "insecure"
@@ -466,7 +466,7 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	b := testSession(t, s)
 	input := mailboxInput{Enabled: true, Account: config.AccountInput{
 		Provider: "qq", Address: "mock@example.invalid", AuthorizationCode: "fixture",
-		Access: map[string]mail.Permissions{"local:admin": {}},
+		Access: map[string]mail.Permissions{"direct": {}},
 	}}
 	create := func() mailboxView {
 		return parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", input, 201))
@@ -505,4 +505,79 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	update(400)
 	next.Notifications.Folders = []string{"\n"}
 	update(400)
+}
+
+func TestConsoleSettingsAndMCPToken(t *testing.T) {
+	g := NewWithT(t)
+	s, store, _ := adminFixture(t)
+	ctx := t.Context()
+	session := testSession(t, s)
+	const path = "/admin/api/settings"
+	visitor := &testBrowser{t, s.Handler(), map[string]*http.Cookie{}}
+	visitor.send("GET", path, nil, 401)
+	visitor.send("POST", path+"/token", map[string]any{}, 401)
+	first := parse[settingsView](t, session.send("GET", path, nil, 200))
+	g.Expect(first.Settings.Events).To(BeTrue())
+	g.Expect(first.TokenConfigured).To(BeFalse())
+	session.send("PUT", path, map[string]any{"unknown": true}, 400)
+	bad := first.SettingsRevision
+	bad.Settings.Watchers = 0
+	session.send("PUT", path, bad, 400)
+	next := first.SettingsRevision
+	next.Settings.Events = false
+	next.Settings.Metrics = true
+	next.Settings.Watchers = 15
+	saved := parse[postgres.SettingsRevision](t, session.send("PUT", path, next, 200))
+	g.Expect(saved.Version).To(Equal(first.Version + 1))
+	g.Expect(saved.Settings).To(Equal(next.Settings))
+	session.send("PUT", path, next, 409)
+	enabled, err := store.EventsEnabled(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(enabled).To(BeFalse())
+
+	active := func(token string) bool {
+		ok, err := store.Active(ctx, mcpauth.Identity{Principal: mcpauth.DirectPrincipal, Grant: mcpauth.DirectGrant(token)})
+		g.Expect(err).NotTo(HaveOccurred())
+		return ok
+	}
+	token := parse[map[string]string](t, session.send("POST", path+"/token", map[string]any{}, 200))["token"]
+	g.Expect(token).To(HaveLen(43))
+	g.Expect(active(token)).To(BeTrue())
+	view := session.send("GET", path, nil, 200)
+	g.Expect(view.Body.String()).NotTo(ContainSubstring(token))
+	g.Expect(parse[settingsView](t, view).TokenConfigured).To(BeTrue())
+
+	rotated := parse[map[string]string](t, session.send("POST", path+"/token", map[string]any{}, 200))["token"]
+	g.Expect(rotated).NotTo(Equal(token))
+	g.Expect(active(token)).To(BeFalse())
+	g.Expect(active(rotated)).To(BeTrue())
+	session.send("DELETE", path+"/token", map[string]any{}, 204)
+	g.Expect(active(rotated)).To(BeFalse())
+}
+
+func TestConsoleSettingsAndMCPTokenFailClosedWhenStorageUnavailable(t *testing.T) {
+	g := NewWithT(t)
+	s, store, _ := adminFixture(t)
+	ctx := t.Context()
+	browser := testSession(t, s)
+	const path = "/admin/api/settings"
+	settings := parse[settingsView](t, browser.send("GET", path, nil, 200))
+	token := parse[map[string]string](t, browser.send("POST", path+"/token", map[string]any{}, 200))["token"]
+
+	g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_access_token", "unavailable_access_token")).To(Succeed())
+	browser.send("GET", path, nil, 503)
+	browser.send("POST", path+"/token", map[string]any{}, 503)
+	browser.send("DELETE", path+"/token", map[string]any{}, 503)
+	request := httptest.NewRequest("POST", "/mcp", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	mcpauth.Auth(store.Active).Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("MCP allowed access without the token store")
+	})).ServeHTTP(response, request)
+	g.Expect(response.Code).To(Equal(503))
+	g.Expect(response.Body.String()).NotTo(ContainSubstring(token))
+
+	g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_settings", "unavailable_settings")).To(Succeed())
+	browser.send("GET", path, nil, 503)
+	browser.send("PUT", path, settings.SettingsRevision, 503)
 }

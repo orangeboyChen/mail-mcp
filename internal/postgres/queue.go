@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -20,7 +20,7 @@ type Watch struct {
 
 type AuthTarget struct {
 	Target
-	gateway.Identity
+	mcpauth.Identity
 }
 
 func (s *Store) Targets(ctx context.Context) ([]AuthTarget, error) {
@@ -51,7 +51,7 @@ func (s *Store) CheckWatcherCapacity(ctx context.Context, tx *gorm.DB, limit int
 	if err != nil {
 		return err
 	}
-	checked := map[gateway.Identity]bool{}
+	checked := map[mcpauth.Identity]bool{}
 	unique := map[Target]struct{}{}
 	for _, t := range targets {
 		if _, ok := unique[t.Target]; ok {

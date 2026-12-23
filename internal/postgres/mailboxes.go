@@ -110,21 +110,6 @@ func (d *Directory) pack(a mail.Account) ([]byte, error) {
 	return encrypted, nil
 }
 
-func (d *Directory) Import(ctx context.Context, accounts []mail.Account) error {
-	return d.write(ctx, func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&mailboxImport{Singleton: true})
-		if result.Error != nil || result.RowsAffected == 0 {
-			return result.Error
-		}
-		for _, a := range accounts {
-			if _, err := d.insert(tx, a, true); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 func (d *Directory) insert(tx *gorm.DB, a mail.Account, enabled bool) (MailboxRecord, error) {
 	var count int64
 	if err := mailboxQuery(tx, false).Count(&count).Error; err != nil {

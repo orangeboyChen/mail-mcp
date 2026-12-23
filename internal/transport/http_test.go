@@ -12,20 +12,23 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 )
 
 type eventError struct{}
 
-func (eventError) Available(context.Context, gateway.Identity) bool { return false }
-func (eventError) Request(context.Context, gateway.Identity, string, json.RawMessage) (any, *events.RPCError) {
+func (eventError) Available(context.Context, mcpauth.Identity) bool { return false }
+func (eventError) Request(context.Context, mcpauth.Identity, string, json.RawMessage) (any, *events.RPCError) {
 	return nil, &events.RPCError{Code: -32015, Message: "Verification failed", Data: map[string]any{"reason": "dns_error"}}
 }
 func TestMCPTransportValidationAndLogs(t *testing.T) {
 	g := NewWithT(t)
 	var b bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&b, nil))
-	base := gateway.Auth{DirectPrincipal: "direct"}
+	bearer := strings.Repeat("test", 8)
+	base := mcpauth.Auth(func(_ context.Context, id mcpauth.Identity) (bool, error) {
+		return id.Grant == mcpauth.DirectGrant(bearer), nil
+	})
 	server := Server(&app.Service{})
 	handler := HTTP(server, nil, base, log)
 	for _, tt := range []struct {
@@ -45,6 +48,7 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, "/mcp", strings.NewReader(tt.body))
 			r.RemoteAddr = "127.0.0.1:1"
+			r.Header.Set("Authorization", "Bearer "+bearer)
 			r.Header.Set("Accept", "application/json, text/event-stream")
 			if tt.content != "" {
 				r.Header.Set("Content-Type", tt.content)
@@ -65,6 +69,7 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 	data := `{"jsonrpc":"2.0","id":1,"method":"events/subscribe","params":{"delivery":{"url":"https://private.example/a","secret":"whsec_fixture"}}}`
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(data))
 	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Authorization", "Bearer "+bearer)
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
@@ -73,5 +78,5 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 	g.Expect(b.String()).To(ContainSubstring("request_id="))
 	g.Expect(b.String()).NotTo(ContainSubstring("whsec_fixture"))
 	g.Expect(b.String()).NotTo(ContainSubstring("private.example"))
-	g.Expect(gateway.RequestID(context.Background())).To(BeEmpty())
+	g.Expect(mcpauth.RequestID(context.Background())).To(BeEmpty())
 }

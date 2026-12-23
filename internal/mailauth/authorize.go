@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"golang.org/x/oauth2"
 )
 
@@ -59,7 +59,7 @@ func authorizeCode(ctx context.Context, listener net.Listener, cfg oauth2.Config
 			return
 		}
 		q, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(q["state"]) != 1 || !gateway.CredentialEqual(q.Get("state"), state) {
+		if err != nil || len(q["state"]) != 1 || !mcpauth.CredentialEqual(q.Get("state"), state) {
 			http.Error(w, "Invalid authorization state.", http.StatusBadRequest)
 			return
 		}

@@ -17,8 +17,8 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
 	"gorm.io/gorm"
@@ -42,7 +42,7 @@ func (h folderSyncLog) Handle(ctx context.Context, record slog.Record) error {
 func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	store := db(t, true)
+	store := db(t)
 	adapter, account, user := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	dir, err := postgres.NewDirectory(store, make([]byte, 32))
 	g.Expect(err).NotTo(HaveOccurred())
@@ -61,7 +61,7 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	}
 	e := newEvents()
 	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
-	gw := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: store}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, store.Active, log))
 	call := func(method string, args map[string]string) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), gw.URL+"/mcp", method, map[string]any{
 			"name": events.Name, "arguments": args, "delivery": map[string]string{"mode": "webhook", "url": hook.URL,
@@ -119,7 +119,7 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	_, queue, _, err = store.QueueStats(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(queue).To(BeZero())
-	owner := gateway.WithIdentity(ctx, gateway.Identity{Principal: principal, Grant: grant})
+	owner := mcpauth.WithIdentity(ctx, mcpauth.Identity{Principal: principal, Grant: grant})
 	list, err := svc.SearchAll(owner, app.AllMailSearch{Search: mail.Search{Unread: true}})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(list.Groups[0].Messages[0].Subject).To(Equal("Queued before exclusion"))

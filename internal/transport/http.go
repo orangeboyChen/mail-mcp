@@ -15,21 +15,21 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 )
 
 type RPCEvents interface {
-	Available(context.Context, gateway.Identity) bool
-	Request(context.Context, gateway.Identity, string, json.RawMessage) (any, *events.RPCError)
+	Available(context.Context, mcpauth.Identity) bool
+	Request(context.Context, mcpauth.Identity, string, json.RawMessage) (any, *events.RPCError)
 }
 
-func HTTP(server *mcp.Server, event RPCEvents, auth gateway.Auth, log *slog.Logger) http.Handler {
+func HTTP(server *mcp.Server, event RPCEvents, auth mcpauth.Auth, log *slog.Logger) http.Handler {
 	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return auth.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		r = r.WithContext(gateway.WithRequestID(r.Context(), rand.Text()))
+		r = r.WithContext(mcpauth.WithRequestID(r.Context(), rand.Text()))
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Request-Id", gateway.RequestID(r.Context()))
+		w.Header().Set("X-Request-Id", mcpauth.RequestID(r.Context()))
 		if r.Method != http.MethodPost {
 			sdk.ServeHTTP(w, r)
 			return
@@ -53,7 +53,7 @@ func HTTP(server *mcp.Server, event RPCEvents, auth gateway.Auth, log *slog.Logg
 			sdk.ServeHTTP(w, r)
 			return
 		}
-		id := gateway.From(r.Context())
+		id := mcpauth.From(r.Context())
 		switch call.Method {
 		case "initialize", "server/discover":
 			out := capture{status: 200, header: make(http.Header)}
@@ -83,7 +83,7 @@ func HTTP(server *mcp.Server, event RPCEvents, auth gateway.Auth, log *slog.Logg
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(out.status)
 			_, _ = w.Write(body)
-			log.InfoContext(r.Context(), "MCP discovery", "request_id", gateway.RequestID(r.Context()), "method", call.Method, "http_status", out.status, "rpc_code", code, "advertised_events", added, "duration", time.Since(start))
+			log.InfoContext(r.Context(), "MCP discovery", "request_id", mcpauth.RequestID(r.Context()), "method", call.Method, "http_status", out.status, "rpc_code", code, "advertised_events", added, "duration", time.Since(start))
 		case "events/list", "events/subscribe", "events/unsubscribe":
 			content, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if content != "application/json" {
@@ -113,12 +113,12 @@ func HTTP(server *mcp.Server, event RPCEvents, auth gateway.Auth, log *slog.Logg
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(out)
-			log.InfoContext(r.Context(), "MCP event request", "request_id", gateway.RequestID(r.Context()), "method", call.Method, "rpc_code", code, "reason", reason, "duration", time.Since(start))
+			log.InfoContext(r.Context(), "MCP event request", "request_id", mcpauth.RequestID(r.Context()), "method", call.Method, "rpc_code", code, "reason", reason, "duration", time.Since(start))
 		default:
 			sdk.ServeHTTP(w, r)
 			// Tool names and arguments are client data. Log only the RPC operation.
 			if strings.HasPrefix(call.Method, "tools/") {
-				log.InfoContext(r.Context(), "MCP tool request", "request_id", gateway.RequestID(r.Context()), "operation", "tools", "duration", time.Since(start))
+				log.InfoContext(r.Context(), "MCP tool request", "request_id", mcpauth.RequestID(r.Context()), "operation", "tools", "duration", time.Since(start))
 			}
 		}
 	}))

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 )
 
@@ -41,7 +41,7 @@ func (s *Service) currentAccounts(ctx context.Context) ([]domain.Account, error)
 }
 
 func (s *Service) List(ctx context.Context) ([]AccountInfo, error) {
-	id := gateway.From(ctx)
+	id := mcpauth.From(ctx)
 	out := []AccountInfo{}
 	accounts, err := s.currentAccounts(ctx)
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *Service) List(ctx context.Context) ([]AccountInfo, error) {
 }
 
 func (s *Service) Account(ctx context.Context, id string) (domain.Account, domain.Permissions, error) {
-	principal := gateway.From(ctx).Principal
+	principal := mcpauth.From(ctx).Principal
 	accounts := s.Accounts
 	if s.Directory != nil {
 		rec, err := s.Directory.Get(ctx, s.Store.DB, id, true)
@@ -141,7 +141,7 @@ func (s *Service) plan(ctx context.Context, m Mutation) (plan, error) {
 	default:
 		return out, errors.New("unknown mutation action")
 	}
-	if s.Store == nil || gateway.From(ctx).Grant == "" {
+	if s.Store == nil || mcpauth.From(ctx).Grant == "" {
 		return out, errors.New("operation requires authenticated durable state")
 	}
 	if m.Message != "" {
@@ -250,7 +250,7 @@ func (s *Service) Preview(ctx context.Context, m Mutation, idempotency string) (
 	if err != nil {
 		return Preview{}, err
 	}
-	id := gateway.From(ctx)
+	id := mcpauth.From(ctx)
 	if idempotency == "" {
 		idempotency = rand.Text()
 	}
@@ -286,7 +286,7 @@ func (s *Service) Confirm(ctx context.Context, m Mutation, key string) (Mutation
 	if _, _, err := s.Account(ctx, m.Account); err != nil {
 		return MutationResult{}, err
 	}
-	id := gateway.From(ctx)
+	id := mcpauth.From(ctx)
 	previous, err := s.Store.ConfirmationStatus(ctx, id, m.Account, key, requestDigest(m))
 	if err != nil {
 		return MutationResult{}, safeConfirmation(err)
@@ -395,7 +395,7 @@ func (s *Service) Flag(ctx context.Context, id, flag string, value bool) error {
 	if err != nil {
 		return err
 	}
-	if gateway.From(ctx).Grant == "" || s.Store == nil || !a.Access[gateway.From(ctx).Principal].Organize {
+	if mcpauth.From(ctx).Grant == "" || s.Store == nil || !a.Access[mcpauth.From(ctx).Principal].Organize {
 		return errors.New("organize permission is disabled")
 	}
 	return s.Mailbox.Flag(ctx, a, l, flag, value)

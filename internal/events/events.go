@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 	"gorm.io/gorm"
@@ -100,7 +100,7 @@ func (s *Service) account(ctx context.Context, q *gorm.DB, principal, id string)
 	return mail.Account{}, false, nil
 }
 
-func available(id gateway.Identity, accounts []mail.Account) bool {
+func available(id mcpauth.Identity, accounts []mail.Account) bool {
 	if id.Grant == "" {
 		return false
 	}
@@ -112,12 +112,25 @@ func available(id gateway.Identity, accounts []mail.Account) bool {
 	return false
 }
 
-func (s *Service) Available(ctx context.Context, id gateway.Identity) bool {
+func (s *Service) Available(ctx context.Context, id mcpauth.Identity) bool {
+	enabled, err := s.Store.EventsEnabled(ctx)
+	if err != nil || !enabled {
+		return false
+	}
 	accounts, err := s.accounts(ctx)
 	return err == nil && available(id, accounts)
 }
 
-func (s *Service) Request(ctx context.Context, id gateway.Identity, method string, raw json.RawMessage) (any, *RPCError) {
+func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method string, raw json.RawMessage) (any, *RPCError) {
+	if method != "events/unsubscribe" {
+		enabled, err := s.Store.EventsEnabled(ctx)
+		if err != nil {
+			return nil, rpcError(-32603, "Event settings unavailable")
+		}
+		if !enabled {
+			return nil, rpcError(-32601, "Events are disabled")
+		}
+	}
 	all, err := s.accounts(ctx)
 	if err != nil {
 		return nil, rpcError(-32603, "Mailbox configuration storage unavailable")
@@ -308,7 +321,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		return nil, &RPCError{
 			Code: -32000, Message: "Mail watcher capacity exceeded",
 			Data: map[string]any{"reason": "watcher_capacity", "limit": s.watcherLimit(),
-				"detail": "Narrow the account or folder filter, or ask the operator to raise MAIL_MCP_WATCHERS on all replicas."},
+				"detail": "Narrow the account or folder filter, or ask the operator to raise the Folder watchers limit in the console and restart all replicas."},
 		}
 	}
 	if err != nil {
@@ -341,12 +354,23 @@ func stable(parts ...string) string {
 func (s *Service) post(ctx context.Context, phase string, sub postgres.Subscription, id string, keys [][]byte, body []byte, challenge string) webhook.Outcome {
 	start := time.Now()
 	out := webhook.Post(ctx, s.Client, sub.URL, sub.ID, id, keys, body, challenge)
-	s.Log.InfoContext(ctx, "MCP callback", "request_id", gateway.RequestID(ctx), "callback_phase", phase, "http_status", out.Status, "outcome", out.Reason, "error_detail", out.Detail, "duration", time.Since(start))
+	s.Log.InfoContext(ctx, "MCP callback", "request_id", mcpauth.RequestID(ctx), "callback_phase", phase, "http_status", out.Status, "outcome", out.Reason, "error_detail", out.Detail, "duration", time.Since(start))
 	return out
 }
 
 func (s *Service) Deliver(ctx context.Context) (bool, error) {
-	return s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
+	enabled, err := s.Store.EventsEnabled(ctx)
+	if err != nil || !enabled {
+		return false, err
+	}
+	worked, err := s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
+		enabled, err := s.Store.EventsEnabledTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return errPaused
+		}
 		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
 		if err != nil {
 			return err
@@ -390,6 +414,12 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		}
 		return s.Store.Finish(ctx, tx, d, delay)
 	})
+	if errors.Is(err, errPaused) {
+		return false, nil
+	}
+	return worked, err
 }
+
+var errPaused = errors.New("event delivery paused")
 
 var errLease = errors.New("no active watcher lease")

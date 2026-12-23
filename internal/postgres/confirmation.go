@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,7 +19,7 @@ func (r confirmationRow) confirmation() Confirmation {
 	return Confirmation{ID: r.ID, State: r.State, Result: r.ResultID, Created: r.Created}
 }
 
-func (s *Store) Preview(ctx context.Context, id gateway.Identity, account, key string, digest, request []byte) (Confirmation, error) {
+func (s *Store) Preview(ctx context.Context, id mcpauth.Identity, account, key string, digest, request []byte) (Confirmation, error) {
 	now := time.Now().UTC()
 	row := confirmationRow{ID: key, Principal: id.Principal, GrantID: id.Grant, Account: account,
 		InputHash: digest, RequestHash: request, Created: now, Expires: now.Add(10 * time.Minute), State: "pending"}
@@ -35,7 +35,7 @@ func (s *Store) Preview(ctx context.Context, id gateway.Identity, account, key s
 	return row.confirmation(), result.Error
 }
 
-func (s *Store) Claim(ctx context.Context, id gateway.Identity, account, key string, digest []byte) (Confirmation, bool, error) {
+func (s *Store) Claim(ctx context.Context, id mcpauth.Identity, account, key string, digest []byte) (Confirmation, bool, error) {
 	var row confirmationRow
 	match := confirmationRow{ID: key, Principal: id.Principal, GrantID: id.Grant, Account: account, InputHash: digest}
 	db := s.DB.WithContext(ctx)
@@ -53,7 +53,7 @@ func (s *Store) Complete(ctx context.Context, key, state, result string) error {
 		Updates(map[string]any{"state": state, "result_id": result}).Error
 }
 
-func (s *Store) ConfirmationStatus(ctx context.Context, id gateway.Identity, account, key string, digest []byte) (Confirmation, error) {
+func (s *Store) ConfirmationStatus(ctx context.Context, id mcpauth.Identity, account, key string, digest []byte) (Confirmation, error) {
 	var row confirmationRow
 	err := s.DB.WithContext(ctx).Where(confirmationRow{ID: key, Principal: id.Principal, GrantID: id.Grant, Account: account, RequestHash: digest}).
 		Where(clause.Or(clause.Neq{Column: "state", Value: "pending"}, clause.Gt{Column: "expires", Value: DatabaseNow()})).Take(&row).Error

@@ -12,15 +12,15 @@ import (
 	"github.com/emersion/go-imap/v2"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 )
 
 func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	store := db(t, true)
+	store := db(t)
 	adapter, first, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	second := first
 	second.ID = "another-account"
@@ -33,9 +33,8 @@ func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 			Client: hook.Client(), Log: log}
 	}
 	a, b := newReplica(), newReplica()
-	oauth := gateway.Identity{Principal: principal, Grant: grant}
-	direct := gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}
-	request := func(s *events.Service, id gateway.Identity, method, account, subject string) *events.RPCError {
+	direct := mcpauth.Identity{Principal: principal, Grant: grant}
+	request := func(s *events.Service, id mcpauth.Identity, method, account, subject string) *events.RPCError {
 		raw, _ := json.Marshal(map[string]any{
 			"name": events.Name, "arguments": map[string]string{"account": account, "subject": subject},
 			"delivery": map[string]string{"mode": "webhook", "url": hook.URL, "secret": "whsec_" + base64.StdEncoding.EncodeToString(fake.initial)},
@@ -49,7 +48,7 @@ func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 		g.Expect(problem.Data).To(HaveKeyWithValue("reason", "watcher_capacity"))
 		g.Expect(problem.Data).To(HaveKeyWithValue("limit", 1))
 	}
-	overLimit(request(a, oauth, "events/subscribe", "", ""))
+	overLimit(request(a, direct, "events/subscribe", "", ""))
 	targets, err := store.Targets(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(targets).To(BeEmpty())
@@ -67,7 +66,7 @@ func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 		account := []string{first.ID, second.ID}[i]
 		go func() {
 			<-starter
-			results <- result{account, request(replica, oauth, "events/subscribe", account, "")}
+			results <- result{account, request(replica, direct, "events/subscribe", account, "")}
 		}()
 	}
 	close(starter)
@@ -80,14 +79,14 @@ func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 	targets, err = store.Targets(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(targets).To(Equal([]postgres.AuthTarget{{
-		Target: postgres.Target{Account: winner.account, Folder: "INBOX"}, Identity: oauth,
+		Target: postgres.Target{Account: winner.account, Folder: "INBOX"}, Identity: direct,
 	}}))
 
-	g.Expect(request(b, oauth, "events/subscribe", winner.account, "shared target")).To(BeNil())
-	g.Expect(request(a, oauth, "events/subscribe", winner.account, "")).To(BeNil())
-	g.Expect(request(a, oauth, "events/unsubscribe", winner.account, "")).To(BeNil())
+	g.Expect(request(b, direct, "events/subscribe", winner.account, "shared target")).To(BeNil())
+	g.Expect(request(a, direct, "events/subscribe", winner.account, "")).To(BeNil())
+	g.Expect(request(a, direct, "events/unsubscribe", winner.account, "")).To(BeNil())
 	overLimit(request(b, direct, "events/subscribe", loser.account, ""))
-	err = store.DB.WithContext(ctx).Model(&fixtureGrant{}).Where(postgres.Eq("id", grant)).Update("revoked", true).Error
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(request(b, direct, "events/subscribe", loser.account, "")).To(BeNil())
+	b.Store = rotatedStore(t, store)
+	rotated := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(rotatedBearer)}
+	g.Expect(request(b, rotated, "events/subscribe", loser.account, "")).To(BeNil())
 }

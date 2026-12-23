@@ -6,14 +6,14 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"go.uber.org/mock/gomock"
 )
 
 func TestAllMailFolderPaginationAndPartialDiscovery(t *testing.T) {
 	g := NewWithT(t)
-	ctx := gateway.WithIdentity(t.Context(), gateway.Identity{Principal: "alex"})
+	ctx := mcpauth.WithIdentity(t.Context(), mcpauth.Identity{Principal: "alex"})
 	mock := NewMockMailbox(gomock.NewController(t))
 	a := mail.Account{ID: "a", DisplayName: "Work", Access: map[string]mail.Permissions{"alex": {}}}
 	b := mail.Account{ID: "b", Address: "personal@example.invalid", Access: a.Access}

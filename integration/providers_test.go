@@ -26,10 +26,10 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
@@ -111,7 +111,7 @@ func (p *providerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	db := db(t, true)
+	db := db(t)
 	vault, err := postgres.NewProviderVault(db, make([]byte, 32))
 	g.Expect(err).NotTo(HaveOccurred())
 	auth := mailauth.New(vault, time.Second)
@@ -148,7 +148,7 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	defer hook.Close()
 	e := &events.Service{Store: db, Accounts: accounts, IMAP: adapter, MaxWatchers: 3, Client: hook.Client(), Log: log}
 	svc := &app.Service{Accounts: accounts, Mailbox: adapter, Store: db}
-	gw := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: db}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, db.Active, log))
 	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	reply := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
 		"name": "list_accounts", "arguments": map[string]string{}, "_meta": meta}, true)
@@ -333,7 +333,7 @@ func mockOAuthSMTP(t *testing.T, mode, user, token string) (*smtpmail.Adapter, s
 func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	store := db(t, false)
+	store := db(t)
 	key := make([]byte, 32)
 	vault, err := postgres.NewProviderVault(store, key)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -343,7 +343,7 @@ func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 	a := mail.Account{ID: "test-oauth", User: "test@example.invalid", Address: "test@example.invalid", Provider: mail.ProviderGmail,
 		OAuth: mail.OAuthClient{ID: "client-gmail"}, SMTPTLS: mail.SMTPStartTLS}
 	g.Expect(s.Exchange(ctx, a, "code", "verifier", func(context.Context, mail.AccessToken) error { return nil })).To(Succeed())
-	other, err := postgres.Open(ctx, store.DB.Dialector.(*pgdriver.Dialector).DSN, 4, nil, "", "", gateway.Identity{})
+	other, err := postgres.Open(ctx, store.DB.Dialector.(*pgdriver.Dialector).DSN, 4, nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	defer other.Close()
 	vaultReplica, err := postgres.NewProviderVault(other, key)
@@ -437,14 +437,13 @@ func TestOAuthWatcherReconnectsBeforeTokenExpiry(t *testing.T) {
 
 func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 	g := NewWithT(t)
-	store := db(t, true)
+	store := db(t)
 	ctx := t.Context()
 	adapter, account, mailbox := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	dir, err := postgres.NewDirectory(store, make([]byte, 32))
 	g.Expect(err).NotTo(HaveOccurred())
-	// Import once and never restore a deleted or edited account from its seed.
-	g.Expect(dir.Import(ctx, []mail.Account{account})).To(Succeed())
-	g.Expect(dir.Import(ctx, []mail.Account{{ID: "ignore-later-seed"}})).To(Succeed())
+	_, err = dir.Create(ctx, account, true)
+	g.Expect(err).NotTo(HaveOccurred())
 	all, err := dir.Active(ctx, store.DB)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(all).To(HaveLen(1))
@@ -458,8 +457,8 @@ func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 	e := &events.Service{Store: store, Directory: dir, IMAP: adapter, Idle: adapter, Strategy: "imap-idle", MaxWatchers: 2,
 		Client: hook.Client(), Log: log}
 	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
-	h := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: store}, log))
-	id := gateway.Identity{Principal: principal, Grant: grant}
+	h := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, store.Active, log))
+	id := mcpauth.Identity{Principal: principal, Grant: grant}
 	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	call := func(method string, params map[string]any) map[string]json.RawMessage {
 		params["_meta"] = meta
@@ -492,7 +491,7 @@ func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 	rec, err = dir.Update(ctx, account, rec.Version, false)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(list()).NotTo(ContainSubstring(account.Address))
-	owner := gateway.WithIdentity(ctx, id)
+	owner := mcpauth.WithIdentity(ctx, id)
 	_, _, err = svc.Account(owner, account.ID)
 	g.Expect(err).To(MatchError(postgres.ErrMailboxMissing))
 	g.Expect(discover()).NotTo(ContainSubstring(`"events":{}`))
@@ -527,7 +526,7 @@ func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 func TestManagedVaultRejectsGrantsForDeletedMailbox(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	store := db(t, false)
+	store := db(t)
 	v, err := postgres.NewProviderVault(store, make([]byte, 32))
 	g.Expect(err).NotTo(HaveOccurred())
 	v.Managed = true

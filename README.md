@@ -14,16 +14,14 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 | Gmail and Google Workspace | `imap.gmail.com:993` | `smtp.gmail.com:465`, implicit TLS | Google OAuth, or an app password where the account policy permits one. |
 | Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
 
-1. Copy [deploy/accounts.example.json](deploy/accounts.example.json) into a private Secret and keep only the entries you intend to configure. Give each account a stable ID, specify the principal, and start with send and organize disabled. Use `list_folders` to discover exact localized folder names.
-2. For Gmail or Outlook.com OAuth, authorize each configured mailbox with the operator CLI. The server uses the same encrypted PostgreSQL credential across replicas. [Mailbox authorization](docs/mailbox-oauth.md)
-3. Set `MAIL_MCP_ACCOUNTS_FILE` and run `go run ./cmd/mail-mcp`. The default endpoint is `http://127.0.0.1:8081/mcp`. A local listener without a bearer or gateway uses the `direct` principal. Use `-stdio` for local tools.
-4. Deploy [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) for remote clients. ChatGPT authorizes one MCP connection through the sidecar. Mail provider grants are managed through the operator CLI. [Deployment guide](docs/deployment.md)
-
-[Configuration reference](docs/configuration.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
+1. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. [Configuration reference](docs/configuration.md)
+2. Start Mail MCP, then issue a one-time setup token with `mail-mcp -admin-setup`. Open `http://localhost:8082/admin/` and register your Passkey. [Deployment guide](docs/deployment.md)
+3. Choose **Add mailbox**. Enter the provider, address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. [Mailbox authorization](docs/mailbox-oauth.md)
+4. Open **Settings** in the console, generate a token, and use it to connect to `/mcp`. Use `-stdio` for local read-only clients. [Connection diagnostics](docs/troubleshooting.md)
 
 ## Administration
 
-The optional web console manages mailbox settings, provider OAuth, permissions, connectivity, and notification folders from one page. It generates a stable ID when you add a mailbox and lets you edit the display name. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
+The web console manages mailbox settings, provider OAuth, permissions, connectivity, and notification folders from one page. It generates a stable ID when you add a mailbox and lets you edit the display name. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
 
 ## Mail tools
 
@@ -52,7 +50,7 @@ Send and organize permissions are independent. With PostgreSQL enabled, a confir
 
 `email.received` accepts optional `account`, `folder`, `sender`, and `subject` filters. Omit `account` and `folder` to use each authorized mailbox’s notification selection. The default selection is Inbox. Explicit filters narrow this scope. Sender and subject match case-insensitive substrings. The callback contains only the opaque message ID, account ID, folder, receipt time, and protocol envelope. ChatGPT can call `read_message` for details.
 
-The service creates an IMAP UID baseline when the subscription becomes active. New subscriptions and refreshes that exceed `MAIL_MCP_WATCHERS` return a `watcher_capacity` error. Subscriptions for the same account and folder share one watcher slot. IDLE EXISTS or EAS Ping wakes reconciliation. PostgreSQL coordinates account/folder watchers, advances checkpoints and queues deliveries in a transaction, and serializes claims across replicas. Signing keys are encrypted with an operator-supplied key. Callback requests require HTTPS, resolve and pin validated addresses, check certificates against the original hostname, and reject redirects.
+The service creates an IMAP UID baseline when the subscription becomes active. New subscriptions and refreshes that exceed the **Folder watchers** limit in the console return a `watcher_capacity` error. Subscriptions for the same account and folder share one watcher slot. IDLE EXISTS or EAS Ping wakes reconciliation. PostgreSQL coordinates account/folder watchers, advances checkpoints and queues deliveries in a transaction, and serializes claims across replicas. Signing keys are encrypted with an operator-supplied key. Callback requests require HTTPS, resolve and pin validated addresses, check certificates against the original hostname, and reject redirects.
 
 Active subscriptions can catch up after disconnect using the same UIDVALIDITY. A UIDVALIDITY reset establishes a fresh baseline. This can leave a gap during a server reset, and mail that disappears before IMAP observes it cannot be recovered. The server returns `cursor: null` and offers no protocol replay. Transport delivery is at least once after an ambiguous callback outcome. Consumers deduplicate by `eventId`. The server retries transient failures with the same ID, a new timestamp, and a fresh signature. HTTP 410 removes the subscription and HTTP 413 terminates the delivery. A short rotation window includes both webhook signatures.
 

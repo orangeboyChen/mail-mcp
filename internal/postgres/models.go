@@ -103,12 +103,6 @@ type mailboxRow struct {
 
 func (mailboxRow) TableName() string { return "mail_mcp_mailboxes" }
 
-type mailboxImport struct {
-	Singleton bool `gorm:"primaryKey"`
-}
-
-func (mailboxImport) TableName() string { return "mail_mcp_mailbox_import" }
-
 type AdminBootstrap struct {
 	Singleton bool      `gorm:"primaryKey"`
 	TokenHash []byte    `gorm:"not null"`
@@ -139,14 +133,3 @@ type AdminFlow struct {
 }
 
 func (AdminFlow) TableName() string { return "mail_mcp_admin_flows" }
-
-type OAuthGrant struct {
-	ID        string `gorm:"primaryKey"`
-	Subject   string
-	Issuer    string
-	Resource  string
-	ExpiresAt time.Time
-	Revoked   bool
-}
-
-func (OAuthGrant) TableName() string { return "mail_mcp_oauth_grants" }

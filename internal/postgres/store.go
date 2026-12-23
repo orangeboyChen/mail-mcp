@@ -12,7 +12,7 @@ import (
 	"hash/fnv"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"gorm.io/driver/postgres"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -21,11 +21,9 @@ import (
 )
 
 type Store struct {
-	DB               *gorm.DB
-	pool             *sql.DB
-	issuer, resource string
-	direct           gateway.Identity
-	seal             cipher.AEAD
+	DB   *gorm.DB
+	pool *sql.DB
+	seal cipher.AEAD
 }
 
 func connect(ctx context.Context, url string) (*gorm.DB, error) {
@@ -37,7 +35,7 @@ func connect(ctx context.Context, url string) (*gorm.DB, error) {
 	return db.WithContext(ctx), nil
 }
 
-func Open(ctx context.Context, url string, max int, key []byte, issuer, resource string, direct gateway.Identity) (*Store, error) {
+func Open(ctx context.Context, url string, max int, key []byte) (*Store, error) {
 	db, err := connect(ctx, url)
 	if err != nil {
 		return nil, err
@@ -48,7 +46,7 @@ func Open(ctx context.Context, url string, max int, key []byte, issuer, resource
 	}
 	pool.SetMaxOpenConns(max)
 	pool.SetMaxIdleConns(max)
-	s := &Store{DB: db.WithContext(context.Background()), pool: pool, issuer: issuer, resource: resource, direct: direct}
+	s := &Store{DB: db.WithContext(context.Background()), pool: pool}
 	if err := migrate(db); err != nil {
 		pool.Close()
 		return nil, errors.New("cannot migrate PostgreSQL schema")
@@ -77,9 +75,12 @@ func migrate(db *gorm.DB) error {
 		if err := Lock(tx, "schema"); err != nil {
 			return err
 		}
-		return tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
-			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{}, &mailboxImport{},
-			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{})
+		if err := tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
+			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{},
+			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}); err != nil {
+			return err
+		}
+		return initializeSettings(tx)
 	})
 }
 
@@ -150,36 +151,9 @@ func (s *Store) Decrypt(id string, encrypted []byte) ([]byte, error) {
 	return decrypt(s.seal, id, encrypted)
 }
 
-func (s *Store) Active(ctx context.Context, id gateway.Identity) (bool, error) {
-	return s.ActiveTx(ctx, s.DB, id)
-}
-
-func (s *Store) ActiveTx(ctx context.Context, tx *gorm.DB, id gateway.Identity) (bool, error) {
-	if id.Grant == "" {
-		return false, nil
-	}
-	if id.Principal == s.direct.Principal && s.direct.Grant != "" && gateway.CredentialEqual(id.Grant, s.direct.Grant) {
-		return true, nil
-	}
-	if s.issuer == "" {
-		return false, nil
-	}
-	return Exists(tx.WithContext(ctx).Where(OAuthGrant{ID: id.Grant, Subject: id.Principal, Issuer: s.issuer, Resource: s.resource}).
-		Where(clause.Gt{Column: "expires_at", Value: DatabaseNow()}), &OAuthGrant{})
-}
-
-func InstallGrantView(ctx context.Context, url string) error {
-	db, err := connect(ctx, url)
-	if err != nil {
-		return err
-	}
-	pool, err := db.DB()
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	query := db.Table("token_families").Select("id", "subject", "issuer", "resource", "expires_at").Where(Eq("revoked", false))
-	return db.Migrator().CreateView((OAuthGrant{}).TableName(), gorm.ViewOption{Query: query, Replace: true})
+func (s *Store) SetPoolLimit(max int) {
+	s.pool.SetMaxOpenConns(max)
+	s.pool.SetMaxIdleConns(max)
 }
 
 type Target struct{ Account, Folder string }
@@ -189,8 +163,8 @@ type Baseline struct {
 	Epoch, First uint32
 }
 
-func (s Subscription) Identity() gateway.Identity {
-	return gateway.Identity{Principal: s.Principal, Grant: s.Grant}
+func (s Subscription) Identity() mcpauth.Identity {
+	return mcpauth.Identity{Principal: s.Principal, Grant: s.Grant}
 }
 
 func (s *Store) Subscription(ctx context.Context, tx *gorm.DB, id string) (Subscription, error) {
@@ -239,7 +213,7 @@ func (s *Store) SubscriptionTx(ctx context.Context, id string, fn func(*gorm.DB)
 	})
 }
 
-func (s *Store) Verified(ctx context.Context, tx *gorm.DB, id gateway.Identity, url string) ([]Subscription, error) {
+func (s *Store) Verified(ctx context.Context, tx *gorm.DB, id mcpauth.Identity, url string) ([]Subscription, error) {
 	var subs []Subscription
 	err := tx.WithContext(ctx).Where(Subscription{Principal: id.Principal, URL: url}).
 		Where(clause.Gt{Column: "verified_until", Value: DatabaseNow()}, clause.Gt{Column: "expires", Value: DatabaseNow()}).Limit(100).Find(&subs).Error

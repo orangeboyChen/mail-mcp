@@ -200,7 +200,11 @@ func (s *Service) Run(ctx context.Context) {
 	defer ticker.Stop()
 	overCapacity := false
 	for ctx.Err() == nil {
-		targets, err := s.Store.Targets(ctx)
+		enabled, err := s.Store.EventsEnabled(ctx)
+		var targets []postgres.AuthTarget
+		if err == nil && enabled {
+			targets, err = s.Store.Targets(ctx)
+		}
 		if err != nil {
 			s.Log.Warn("watcher target lookup failed")
 		}
@@ -210,8 +214,7 @@ func (s *Service) Run(ctx context.Context) {
 			if err != nil || !ok || len(a.NotificationFolders(t.Folder)) == 0 {
 				continue
 			}
-			ok, err = s.Store.Active(ctx, t.Identity)
-			if err == nil && ok {
+			if granted, err := s.Store.Active(ctx, t.Identity); err == nil && granted {
 				active[t.Target] = a
 			}
 		}

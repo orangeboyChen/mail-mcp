@@ -70,7 +70,7 @@ button:disabled { cursor: progress; opacity: .58; }
 }
 .credentials { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 12px; h3 { margin: 0; } }
 .field-full { grid-column: 1 / -1; }
-.access-row { display: grid; grid-template-columns: minmax(105px,1fr) auto auto auto; gap: 12px; align-items: center; margin: 0 0 8px; }
+.access-row { display: flex; gap: 18px; flex-wrap: wrap; }
 .check { font-size: 13px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
   input { margin: 0; width: 16px; height: 16px; accent-color: $accent; }
 }
@@ -83,7 +83,6 @@ button:disabled { cursor: progress; opacity: .58; }
   input { flex: 0 0 auto; }
 }
 .folder-status { margin: 9px 0 0; font-size: 13px; color: $muted; &:empty { display: none; } }
-.remove-access { width: 29px; height: 29px; border-radius: 6px; border: 1px solid $line; color: $muted; background: $paper; padding: 0; font-size: 18px; }
 .inline-button { border: 0; background: transparent; color: $accent; font-size: 13px; font-weight: 720; padding: 4px 0; }
 summary { cursor: pointer; font-size: 14px; font-weight: 700; }
 details[open] summary { margin-bottom: 16px; }
@@ -124,6 +123,14 @@ dialog { border: 1px solid $line; border-radius: 10px; color: $ink; padding: 25p
   .session-actions { gap: 3px; }
   .top-button, .text-button { padding-inline: 7px; }
   .auth-sheet { margin-top: 24px; padding: 22px; }
-  .access-row { grid-template-columns: minmax(76px,1fr) auto auto auto; gap: 6px; }
   .check { font-size: 12px; gap: 4px; }
 }
+
+.settings-sheet { max-width: 760px; }
+.settings-sheet h2 { margin: 0 0 8px; font-size: 16px; }
+.settings-note { color: $muted; font-size: 13px; line-height: 1.5; margin: 6px 0 12px; }
+.settings-feedback { margin: 14px 24px 0; }
+#issued-token { margin-top: 16px; max-width: 520px; }
+#issued-token[hidden] { display: none; }
+#token-value { font-family: monospace; }
+#copy-token { justify-self: start; }

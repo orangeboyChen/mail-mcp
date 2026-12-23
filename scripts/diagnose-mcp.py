@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check HTTPS, OAuth metadata, tools and both generations of MCP discovery."""
+"""Check HTTPS, direct bearer authentication, and both generations of MCP discovery."""
 
 import argparse
+import getpass
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse
@@ -47,22 +47,8 @@ def diagnose(endpoint, token):
     wire = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     headers, _ = request(endpoint, probe, wire, expected=401)
     challenge = headers.get("WWW-Authenticate", "")
-    check("resource_metadata=" in challenge, "401 response lacks OAuth resource discovery")
-    origin = f"{url.scheme}://{url.netloc}"
-    _, resource = request(f"{origin}/.well-known/oauth-protected-resource{url.path}")
-    check(resource.get("resource") == endpoint, "Protected resource does not match the MCP URL")
-    issuer = urllib.parse.urlsplit(resource["authorization_servers"][0])
-    metadata_url = (f"{issuer.scheme}://{issuer.netloc}/.well-known/oauth-authorization-server"
-                    f"{issuer.path}")
-    _, authorization = request(metadata_url)
-    check(authorization.get("issuer") == issuer.geturl(), "Authorization metadata issuer mismatch")
-    check("S256" in authorization.get("code_challenge_methods_supported", []), "PKCE S256 missing")
-    check(authorization.get("client_id_metadata_document_supported") is True,
-          "CIMD support missing")
-    check(bool(authorization.get("registration_endpoint")), "DCR fallback missing")
-    check(bool(authorization.get("revocation_endpoint")), "Revocation endpoint missing")
-    check("refresh_token" in authorization.get("grant_types_supported", []), "Refresh support missing")
-    print("HTTPS, protected resource metadata, CIMD, DCR, PKCE, refresh and revocation passed")
+    check(challenge.lower().startswith("bearer"), "401 response lacks a Bearer challenge")
+    print("HTTPS and anonymous request rejection passed")
     wire["Authorization"] = f"Bearer {token}"
     modern_meta = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                              "io.modelcontextprotocol/clientCapabilities": {}}}
@@ -101,11 +87,13 @@ def diagnose(endpoint, token):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("endpoint")
+    parser.add_argument("--token-file", type=argparse.FileType("r"),
+                        help="read the MCP token from a private file")
     args = parser.parse_args()
-    token = os.environ.get("MCP_DIAGNOSTIC_TOKEN")
-    if not token:
-        parser.error("set MCP_DIAGNOSTIC_TOKEN to an existing authorized OAuth access token")
     try:
+        token = args.token_file.read().strip() if args.token_file else getpass.getpass("MCP token: ").strip()
+        if not token:
+            parser.error("generate an MCP token in Settings")
         diagnose(args.endpoint, token)
     except (RuntimeError, urllib.error.URLError, ValueError, KeyError) as error:
         sys.exit(f"Diagnostic failed: {error}")
