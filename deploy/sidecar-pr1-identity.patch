@@ -30,7 +30,7 @@ index 7af0913..e70180f 100644
  
  func newServer(cfg config, db *store) *server {
 -	return &server{cfg: cfg, db: db, proxy: newProxy(cfg.upstream),
-+	key := os.Getenv("QQMAIL_GATEWAY_KEY")
++	key := os.Getenv("MAIL_MCP_GATEWAY_KEY")
 +	return &server{cfg: cfg, db: db, proxy: newProxy(cfg.upstream), upstreamKey: key,
  		metadata: newMetadataClient(cfg.trusted, net.DefaultResolver), oidcHTTP: newOIDCClient()}
  }
@@ -66,9 +66,9 @@ index 7af0913..e70180f 100644
  				}
  			}
 +			if id, ok := p.In.Context().Value(backendIdentityKey{}).(backendIdentity); ok {
-+				p.Out.Header.Set("X-Qqmail-Gateway", id.key)
-+				p.Out.Header.Set("X-Qqmail-Principal", id.principal)
-+				p.Out.Header.Set("X-Qqmail-Grant", id.grant)
++				p.Out.Header.Set("X-Mail-Mcp-Gateway", id.key)
++				p.Out.Header.Set("X-Mail-Mcp-Principal", id.principal)
++				p.Out.Header.Set("X-Mail-Mcp-Grant", id.grant)
 +			}
  		},
  		ModifyResponse: func(r *http.Response) error {

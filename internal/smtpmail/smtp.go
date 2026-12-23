@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 )
 
 type Adapter struct {
 	Timeout time.Duration
 	TLS     *tls.Config
+	Tokens  mail.TokenProvider
 	slots   chan struct{}
 }
 
@@ -42,8 +44,12 @@ func (a *Adapter) Send(ctx context.Context, account mail.Account, msg mail.Prepa
 		config = a.TLS.Clone()
 	}
 	config.ServerName = host
-	dialer := tls.Dialer{Config: config}
-	conn, err := dialer.DialContext(ctx, "tcp", account.SMTP)
+	var conn net.Conn
+	if account.SMTPTLS == mail.SMTPStartTLS {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", account.SMTP)
+	} else {
+		conn, err = (&tls.Dialer{Config: config}).DialContext(ctx, "tcp", account.SMTP)
+	}
 	if err != nil {
 		return mail.ErrUnavailable
 	}
@@ -55,11 +61,14 @@ func (a *Adapter) Send(ctx context.Context, account mail.Account, msg mail.Prepa
 		return mail.ErrUnavailable
 	}
 	defer client.Close()
-	_, mechanisms := client.Extension("AUTH")
-	auth := smtp.PlainAuth("", account.User, account.Password, host)
-	methods := strings.Fields(strings.ToUpper(mechanisms))
-	if !slices.Contains(methods, "PLAIN") && slices.Contains(methods, "LOGIN") {
-		auth = &loginAuth{user: account.User, password: account.Password, server: host}
+	if account.SMTPTLS == mail.SMTPStartTLS {
+		if ok, _ := client.Extension("STARTTLS"); !ok || client.StartTLS(config) != nil {
+			return mail.ErrUnavailable
+		}
+	}
+	auth, err := a.authentication(ctx, client, account, host)
+	if err != nil {
+		return err
 	}
 	if client.Auth(auth) != nil || client.Mail(msg.From) != nil {
 		return mail.ErrUnavailable
@@ -84,6 +93,47 @@ func (a *Adapter) Send(ctx context.Context, account mail.Account, msg mail.Prepa
 		return mail.ErrAmbiguous
 	}
 	return nil
+}
+
+func (a *Adapter) authentication(ctx context.Context, client *smtp.Client, account mail.Account, host string) (smtp.Auth, error) {
+	_, mechanisms := client.Extension("AUTH")
+	methods := strings.Fields(strings.ToUpper(mechanisms))
+	if account.OAuth.ID != "" {
+		if a.Tokens == nil {
+			return nil, mail.ErrOAuthRequired
+		}
+		if !slices.Contains(methods, mailauth.Mechanism) {
+			return nil, mail.ErrUnavailable
+		}
+		token, err := a.Tokens.Token(ctx, account)
+		if err != nil {
+			return nil, err
+		}
+		return &oauthAuth{session: mailauth.SASL{User: account.User, Token: token.Value}, server: host}, nil
+	}
+	if !slices.Contains(methods, "PLAIN") && slices.Contains(methods, "LOGIN") {
+		return &loginAuth{user: account.User, password: account.Password, server: host}, nil
+	}
+	return smtp.PlainAuth("", account.User, account.Password, host), nil
+}
+
+type oauthAuth struct {
+	session mailauth.SASL
+	server  string
+}
+
+func (a *oauthAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if !server.TLS || server.Name != a.server {
+		return "", nil, mail.ErrUnavailable
+	}
+	return a.session.Start()
+}
+
+func (a *oauthAuth) Next(response []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	return a.session.Next(response)
 }
 
 // loginAuth supports providers that offer AUTH LOGIN without AUTH PLAIN.

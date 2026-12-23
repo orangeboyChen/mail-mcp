@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	KeyHeader       = "X-Qqmail-Gateway"
-	PrincipalHeader = "X-Qqmail-Principal"
-	GrantHeader     = "X-Qqmail-Grant"
+	KeyHeader       = "X-Mail-Mcp-Gateway"
+	PrincipalHeader = "X-Mail-Mcp-Principal"
+	GrantHeader     = "X-Mail-Mcp-Grant"
 )
 
 type Identity struct{ Principal, Grant string }

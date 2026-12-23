@@ -2,28 +2,34 @@
 
 | Environment variable | Default and behavior |
 | --- | --- |
-| `QQMAIL_ACCOUNTS_FILE` or `QQMAIL_ACCOUNTS` | One required. Path to the mounted JSON Secret or the account JSON array itself. |
-| `QQMAIL_LISTEN` | `127.0.0.1:8081`. A non-loopback listener requires a direct bearer token. A trusted gateway requires loopback. |
-| `QQMAIL_DIRECT_PRINCIPAL` | `direct`. Name this principal in each account access map for local use. |
-| `QQMAIL_BEARER_TOKEN` | Optional secret of at least 32 bytes for trusted direct clients. Rotation invalidates subscriptions bound to the previous credential. |
-| `QQMAIL_GATEWAY_KEY` | Shared secret of at least 32 bytes used only across the same-host gateway connection. |
-| `QQMAIL_OAUTH_ISSUER`, `QQMAIL_OAUTH_RESOURCE` | HTTPS issuer and exact MCP resource accepted from the sidecar's grant view. Required with the gateway key. |
-| `QQMAIL_DATABASE_URL` | PostgreSQL URL used for all backend durable state. Required with OAuth gateway, events, organize, or send. Use TLS and certificate verification across networks. |
-| `QQMAIL_EVENT_KEY` | Required for events. Base64 encoding of a random 32-byte database encryption key. Keep it stable across replicas. |
-| `QQMAIL_EVENTS` | `false`. Requires durable state and authenticated access. |
-| `QQMAIL_EVENT_SOURCE` | `auto`, `imap-idle`, or `eas`. Auto tries IDLE and can switch to configured EAS after unsupported IDLE or repeated errors. |
-| `QQMAIL_POLLING_FALLBACK` | `false`. Explicitly permits a watcher to use indexed IMAP polling after push setup fails. Logs identify polling. |
-| `QQMAIL_POLL_INTERVAL` | `1m`, range 10 seconds to 1 hour. |
-| `QQMAIL_TIMEOUT` | `15s`, range 1 second to 2 minutes. Mail operation timeout and EAS network overhead. Callback attempts are capped at 10 seconds. |
-| `QQMAIL_HEARTBEAT` | `4m`, range 10 seconds to 20 minutes. IDLE renews after a heartbeat and EAS can negotiate this value. |
-| `QQMAIL_CONNECTIONS` | `8`, range 1–64. Concurrent TLS mail connections per operation adapter, separate from long-lived watchers. |
-| `QQMAIL_WATCHERS` | `8`, range 1–64 per replica. Watchers hold an expiring database lease per account/folder. |
-| `QQMAIL_DB_CONNECTIONS` | `12`, range 1–100. Events require at least four connections. Use the same configuration across replicas. |
+| `MAIL_MCP_ACCOUNTS_FILE` or `MAIL_MCP_ACCOUNTS` | One required. Path to the mounted JSON Secret or the account JSON array itself. |
+| `MAIL_MCP_LISTEN` | `127.0.0.1:8081`. A non-loopback listener requires a direct bearer token. A trusted gateway requires loopback. |
+| `MAIL_MCP_DIRECT_PRINCIPAL` | `direct`. Name this principal in each account access map for local use. |
+| `MAIL_MCP_BEARER_TOKEN` | Optional secret of at least 32 bytes for trusted direct clients. Rotation invalidates subscriptions bound to the previous credential. |
+| `MAIL_MCP_GATEWAY_KEY` | Shared secret of at least 32 bytes used only across the same-host gateway connection. |
+| `MAIL_MCP_OAUTH_ISSUER`, `MAIL_MCP_OAUTH_RESOURCE` | HTTPS issuer and exact MCP resource accepted from the sidecar's grant view. Required with the gateway key. |
+| `MAIL_MCP_DATABASE_URL` | PostgreSQL URL used for all backend durable state. Required with the OAuth gateway, mailbox OAuth, events, organize, or send. Use TLS and certificate verification across networks. |
+| `MAIL_MCP_EVENT_KEY` | Required for events. Base64 encoding of a random 32-byte database encryption key. Keep it stable across replicas. |
+| `MAIL_MCP_PROVIDER_KEY` | Required for Gmail or Outlook.com OAuth. Base64 encoding of a separate random 32-byte key for encrypted provider credentials. Keep it stable across operator authorization and replicas. |
+| `MAIL_MCP_EVENTS` | `false`. Requires durable state and authenticated access. |
+| `MAIL_MCP_EVENT_SOURCE` | `auto`, `imap-idle`, or `eas`. Auto tries IDLE and can switch to configured EAS after unsupported IDLE or repeated errors. |
+| `MAIL_MCP_POLLING_FALLBACK` | `false`. Explicitly permits a watcher to use indexed IMAP polling after push setup fails. Logs identify polling. |
+| `MAIL_MCP_POLL_INTERVAL` | `1m`, range 10 seconds to 1 hour. |
+| `MAIL_MCP_TIMEOUT` | `15s`, range 1 second to 2 minutes. Mail operation timeout and EAS network overhead. Callback attempts are capped at 10 seconds. |
+| `MAIL_MCP_HEARTBEAT` | `4m`, range 10 seconds to 20 minutes. IDLE renews after a heartbeat and EAS can negotiate this value. |
+| `MAIL_MCP_CONNECTIONS` | `8`, range 1–64. Concurrent TLS mail connections per operation adapter, separate from long-lived watchers. |
+| `MAIL_MCP_WATCHERS` | `8`, range 1–64 per replica. Watchers hold an expiring database lease per account/folder. |
+| `MAIL_MCP_DB_CONNECTIONS` | `12`, range 1–100. Events require at least four connections. Use the same configuration across replicas. |
 | `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for intentionally trusted egress routes. In a transparent proxy with Fake-IP DNS, use `198.18.0.0/15`. Every resolved address must pass the same policy. |
-| `QQMAIL_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
-| `QQMAIL_METRICS` | `false`. Enables Prometheus exposition on the backend's `/metrics` with events enabled. Keep it on the private listener. |
+| `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
+| `MAIL_MCP_METRICS` | `false`. Enables Prometheus exposition on the backend's `/metrics` with events enabled. Keep it on the private listener. |
 
-Each account has `id`, `address`, optional `user` (defaults to the address), `authorization_code`, and an `access` map keyed by principal. The map values can enable `organize` and `send`. Set `drafts` and `trash` to the exact IMAP folder names. Optional `imap` and `smtp` override the default QQ TLS endpoints. Reconfigure server-side to add or revoke account access, and roll all replicas together so they use the same authorization rules.
+Each account has `id`, `address`, optional `user` (defaults to the address), and an `access` map keyed by MCP principal. The map values can enable `organize` and `send`. Set `drafts` and `trash` to exact IMAP folder names. Reconfigure server-side to add or revoke access, and roll all replicas together so they use consistent rules.
+
+- `provider` defaults to `qq`; also accepts `gmail`, `outlook`, and `generic`. Outlook is the consumer profile for Outlook.com, Hotmail, and Live.com.
+- Set `authorization_code` for QQ Mail or a generic account, or to an allowed Google app password for Gmail. Set `oauth.client_id` and optionally `oauth.client_secret` for provider OAuth. Outlook requires OAuth. [Mailbox authorization](mailbox-oauth.md)
+- `imap` and `smtp` override mail endpoints. Generic accounts supply both. OAuth accounts use the provider's own mail hosts. `smtp_tls` accepts `implicit` or `starttls`. Outlook defaults to and requires STARTTLS. Both SMTP modes verify certificates and require TLS before sending credentials.
+- `event_source` optionally overrides `MAIL_MCP_EVENT_SOURCE` per account. For example, a verified QQ mailbox can use `eas` while Gmail and Outlook.com use `imap-idle`. The default Inbox avoids duplicate observations from Gmail labels. An operator who subscribes separately to several overlapping labels receives events per configured folder.
 
 EAS is opt-in at the account level. Set `eas_url` to the verified HTTPS endpoint, `eas_user` and `eas_password` to separately authorized credentials, and, optionally, `eas_version` to a mutually supported version. The adapter uses HTTPS Basic authentication, OPTIONS, FolderSync, read-only Sync, and Ping. It does not perform provisioning, device administration, or mail mutations through EAS. A provider requiring provisioning or another authentication method needs a compatible gateway or a verified adapter extension. EAS folder changes trigger rediscovery. Custom folder mapping supports a unique matching mail-folder display name. Use `INBOX` for localized Inbox names.
 

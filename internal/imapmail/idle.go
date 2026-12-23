@@ -6,7 +6,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
 )
 
 type listener struct {
@@ -15,6 +15,7 @@ type listener struct {
 	changes     chan struct{}
 	heartbeat   time.Duration
 	timeout     time.Duration
+	expires     time.Time
 }
 
 func (a *Adapter) Open(ctx context.Context, account mail.Account, folder string) (mail.Listener, error) {
@@ -24,7 +25,7 @@ func (a *Adapter) Open(ctx context.Context, account mail.Account, folder string)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	conn, err := a.dial(ctx, login{account.IMAP, account.User, account.Password}, changes)
+	conn, err := a.dial(ctx, account, changes)
 	if err != nil {
 		<-a.watchers
 		return nil, err
@@ -42,7 +43,7 @@ func (a *Adapter) Open(ctx context.Context, account mail.Account, folder string)
 		closeClient()
 		return nil, err
 	}
-	return &listener{client: c, closeClient: closeClient, changes: changes, heartbeat: a.Heartbeat, timeout: a.Timeout}, nil
+	return &listener{client: c, closeClient: closeClient, changes: changes, heartbeat: a.Heartbeat, timeout: a.Timeout, expires: conn.expires}, nil
 }
 
 func (l *listener) Close() { l.closeClient() }
@@ -50,6 +51,10 @@ func (l *listener) Close() { l.closeClient() }
 func (l *listener) Wait(ctx context.Context) error {
 	cancel := context.AfterFunc(ctx, func() { _ = l.client.Close() })
 	defer cancel()
+	if !l.expires.IsZero() {
+		refresh := time.AfterFunc(time.Until(l.expires.Add(-30*time.Second)), func() { _ = l.client.Close() })
+		defer refresh.Stop()
+	}
 	handshake := time.AfterFunc(l.timeout, func() { _ = l.client.Close() })
 	idle, err := l.client.Idle()
 	handshake.Stop()

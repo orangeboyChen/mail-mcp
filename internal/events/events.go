@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
-	"github.com/orangeboyChen/qqmail-mcp/internal/webhook"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 const Name = "email.received"

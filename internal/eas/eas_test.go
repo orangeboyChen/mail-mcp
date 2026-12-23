@@ -14,7 +14,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
 )
 
 func TestEAS(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Exchange ActiveSync push") }

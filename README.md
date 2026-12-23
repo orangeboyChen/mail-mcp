@@ -1,15 +1,23 @@
-# QQ Mail MCP
+# Mail MCP
 
-QQ Mail MCP exposes configured mailboxes as typed MCP tools over Streamable HTTP. It reads directly from IMAP, sends through SMTP, and exposes `email.received` through native MCP Events. Both legacy `initialize` and MCP 2.0 `server/discover` advertise events for eligible callers.
+Mail MCP exposes multiple configured mailboxes from one endpoint as typed MCP tools over Streamable HTTP. It reads directly from IMAP, sends through SMTP, and exposes `email.received` through native MCP Events. Both legacy `initialize` and MCP 2.0 `server/discover` advertise events for eligible callers.
 
-## Set up an account
+## Connect mailboxes
 
-1. In QQ Mail, enable IMAP/SMTP and create a client authorization code. Use that code in `authorization_code`. QQ's IMAP endpoint is `imap.qq.com:993`, and its SMTP endpoint is `smtp.qq.com:465`. Both use implicit TLS. For Foxmail addresses, use the provider endpoints and credentials shown in the account settings.
-2. Copy [deploy/accounts.example.json](deploy/accounts.example.json) into a private Secret. Give the account a stable ID, specify the principal, and start with both write permissions disabled. Use `list_folders` to find the actual localized draft and trash folder names.
-3. For local use, set `QQMAIL_ACCOUNTS_FILE` and run `go run ./cmd/qqmail-mcp`. The default address is `http://127.0.0.1:8081/mcp`. Without a bearer or gateway, the local principal defaults to `direct` and has access only to accounts that name it. Use `-stdio` for local MCP tools.
-4. For remote use, deploy [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) with the identity contract in the [deployment guide](docs/deployment.md). Only the gateway is exposed.
+Configure any mix of provider accounts in one instance. Each account has a stable ID and its own principal permissions. Call `list_accounts` to discover account IDs, then select one for mailbox operations. An event subscription with no account filter covers the authorized mailboxes.
 
-[Configuration reference](docs/configuration.md) · [Deployment](docs/deployment.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
+| Provider | IMAP | SMTP | Mailbox credentials |
+| --- | --- | --- | --- |
+| QQ Mail and Foxmail | `imap.qq.com:993` | `smtp.qq.com:465`, implicit TLS | Mail client authorization code. Use the endpoints shown in the account settings for custom domains. |
+| Gmail and Google Workspace | `imap.gmail.com:993` | `smtp.gmail.com:465`, implicit TLS | Google OAuth, or an app password where the account policy permits one. |
+| Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
+
+1. Copy [deploy/accounts.example.json](deploy/accounts.example.json) into a private Secret and keep only the entries you intend to configure. Give each account a stable ID, specify the principal, and start with send and organize disabled. Use `list_folders` to discover exact localized folder names.
+2. For Gmail or Outlook.com OAuth, authorize each configured mailbox with the operator CLI. The server uses the same encrypted PostgreSQL credential across replicas. [Mailbox authorization](docs/mailbox-oauth.md)
+3. Set `MAIL_MCP_ACCOUNTS_FILE` and run `go run ./cmd/mail-mcp`. The default endpoint is `http://127.0.0.1:8081/mcp`. A local listener without a bearer or gateway uses the `direct` principal. Use `-stdio` for local tools.
+4. Deploy [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) for remote clients. ChatGPT authorizes one MCP connection through the sidecar. Mail provider grants are managed through the operator CLI. [Deployment guide](docs/deployment.md)
+
+[Configuration reference](docs/configuration.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
 
 ## Mail tools
 
@@ -33,21 +41,21 @@ The service creates an IMAP UID baseline when the subscription becomes active. I
 
 Active subscriptions can catch up after disconnect using the same UIDVALIDITY. A UIDVALIDITY reset establishes a fresh baseline. This can leave a gap during a server reset, and mail that disappears before IMAP observes it cannot be recovered. The server returns `cursor: null` and offers no protocol replay. Transport delivery is at least once after an ambiguous callback outcome. Consumers deduplicate by `eventId`. The server retries transient failures with the same ID, a new timestamp, and a fresh signature. HTTP 410 removes the subscription and HTTP 413 terminates the delivery. A short rotation window includes both webhook signatures.
 
-Real QQ IDLE reliability, QQ ActiveSync account and endpoint behavior, and the live ChatGPT lifecycle remain pending. The mock suite uses TLS mail and webhook receivers with synthetic accounts.
+The mock suite covers QQ Mail, Gmail, and Outlook.com together under one event subscription, including encrypted token refresh and Outlook SMTP over STARTTLS. Live Gmail and Outlook.com sign-in, push delivery and sending, QQ IDLE and ActiveSync reliability, and the live ChatGPT lifecycle remain pending authorized verification.
 
 ## Local development
 
 Use Go from `go.mod` and a temporary PostgreSQL database. For example:
 
 ```sh
-docker run --rm -d --name qqmail-test -p 127.0.0.1:55432:5432 \
+docker run --rm -d --name mail-mcp-test -p 127.0.0.1:55432:5432 \
   -e POSTGRES_PASSWORD=synthetic postgres:17-alpine
 export TEST_DATABASE_URL=postgres://postgres:synthetic@127.0.0.1:55432/postgres?sslmode=disable
 go generate ./...
 go vet ./...
 go test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
 ./scripts/check-coverage.sh coverage.out
-docker rm -f qqmail-test
+docker rm -f mail-mcp-test
 ```
 
 CI runs the source checks and native container smoke tests on Linux AMD64 and ARM64. The manual release workflow validates semver and runs the same checks before publishing the architecture digests, final GHCR manifest, and GitHub release.

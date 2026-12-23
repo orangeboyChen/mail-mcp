@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
-	domain "github.com/orangeboyChen/qqmail-mcp/internal/mail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 )
 
 type Service struct {
@@ -27,6 +27,7 @@ type Service struct {
 type AccountInfo struct {
 	ID          string             `json:"id"`
 	Address     string             `json:"address"`
+	Provider    string             `json:"provider,omitempty"`
 	Permissions domain.Permissions `json:"permissions"`
 }
 
@@ -35,7 +36,7 @@ func (s *Service) List(ctx context.Context) []AccountInfo {
 	out := []AccountInfo{}
 	for _, a := range s.Accounts {
 		if p, ok := a.Access[id.Principal]; ok {
-			out = append(out, AccountInfo{a.ID, a.Address, p})
+			out = append(out, AccountInfo{ID: a.ID, Address: a.Address, Provider: a.Provider, Permissions: p})
 		}
 	}
 	return out
@@ -237,7 +238,7 @@ func (s *Service) Preview(ctx context.Context, m Mutation, idempotency string) (
 	key := "confirm_" + hex.EncodeToString(digest[:])
 	out := Preview{Confirmation: key, Action: m.Action, Account: m.Account, Destination: p.to, Subject: p.data.Subject, Text: p.data.Text, Source: m.Message}
 	if p.send || m.Action == "draft" {
-		mail, err := domain.Encode(p.account.Address, p.data, key+"@qqmail-mcp.invalid", time.Now(), p.thread, !p.send)
+		mail, err := domain.Encode(p.account.Address, p.data, key+"@mail-mcp.invalid", time.Now(), p.thread, !p.send)
 		if err != nil {
 			return Preview{}, err
 		}
@@ -272,7 +273,7 @@ func (s *Service) Confirm(ctx context.Context, m Mutation, key string) (Mutation
 	if previous.State != "pending" {
 		out := MutationResult{State: previous.State, Message: previous.Result}
 		if isSend(m.Action) {
-			out.InternetID = key + "@qqmail-mcp.invalid"
+			out.InternetID = key + "@mail-mcp.invalid"
 		}
 		return out, nil
 	}
@@ -287,7 +288,7 @@ func (s *Service) Confirm(ctx context.Context, m Mutation, key string) (Mutation
 	}
 	out := MutationResult{State: c.State, Message: c.Result}
 	if p.send {
-		out.InternetID = key + "@qqmail-mcp.invalid"
+		out.InternetID = key + "@mail-mcp.invalid"
 	}
 	if !claimed {
 		return out, nil
@@ -320,7 +321,7 @@ func (s *Service) execute(ctx context.Context, key string, date time.Time, m Mut
 		}
 		return "completed", "", s.Mailbox.Move(ctx, p.account, p.loc, p.to)
 	}
-	internetID := key + "@qqmail-mcp.invalid"
+	internetID := key + "@mail-mcp.invalid"
 	prepared, err := domain.Encode(p.account.Address, p.data, internetID, date, p.thread, !p.send)
 	if err != nil {
 		return "failed", "", err

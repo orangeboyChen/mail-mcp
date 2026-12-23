@@ -80,7 +80,7 @@ def diagnose(endpoint, token):
         return result["result"]
 
     legacy = {"protocolVersion": "2025-06-18", "capabilities": {},
-              "clientInfo": {"name": "qqmail-diagnostic", "version": "1"}}
+              "clientInfo": {"name": "mail-mcp-diagnostic", "version": "1"}}
     check("events" in rpc("initialize", legacy)["capabilities"], "Legacy events capability missing")
     discovery = rpc("server/discover", modern_meta, True)
     check("2026-07-28" in discovery.get("supportedVersions", []), "MCP 2.0 version missing")

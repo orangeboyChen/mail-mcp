@@ -16,7 +16,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 )
 
 var ErrNoIdle = errors.New("IMAP server does not advertise IDLE")
@@ -25,6 +26,7 @@ type Adapter struct {
 	Timeout, Heartbeat  time.Duration
 	MaxMessage, MaxPart int64
 	TLS                 *tls.Config
+	Tokens              mail.TokenProvider
 	tools, watchers     chan struct{}
 	mu                  sync.Mutex
 	idle                []pooled
@@ -38,6 +40,7 @@ func New(timeout, heartbeat time.Duration, maxMessage, maxPart int64, connection
 type connection struct {
 	client  *imapclient.Client
 	network net.Conn
+	expires time.Time
 }
 
 func (c connection) close() {
@@ -45,7 +48,7 @@ func (c connection) close() {
 	_ = c.client.Close()
 }
 
-type login struct{ server, user, password string }
+type login struct{ account, server, user, password string }
 
 type pooled struct {
 	connection
@@ -53,8 +56,32 @@ type pooled struct {
 	until time.Time
 }
 
-func (a *Adapter) dial(ctx context.Context, identity login, changes chan<- struct{}) (connection, error) {
-	host, _, err := net.SplitHostPort(identity.server)
+func (a *Adapter) dial(ctx context.Context, account mail.Account, changes chan<- struct{}) (connection, error) {
+	var token mail.AccessToken
+	if account.OAuth.ID != "" {
+		if a.Tokens == nil {
+			return connection{}, mail.ErrOAuthRequired
+		}
+		var err error
+		token, err = a.Tokens.Token(ctx, account)
+		if err != nil {
+			return connection{}, err
+		}
+	}
+	return a.login(ctx, account, token, changes)
+}
+
+func (a *Adapter) CheckOAuth(ctx context.Context, account mail.Account, token mail.AccessToken) error {
+	session, err := a.login(ctx, account, token, nil)
+	if err != nil {
+		return err
+	}
+	session.close()
+	return nil
+}
+
+func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.AccessToken, changes chan<- struct{}) (connection, error) {
+	host, _, err := net.SplitHostPort(account.IMAP)
 	if err != nil {
 		return connection{}, mail.ErrUnavailable
 	}
@@ -66,7 +93,7 @@ func (a *Adapter) dial(ctx context.Context, identity login, changes chan<- struc
 	setup, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
 	dialer := tls.Dialer{Config: config}
-	conn, err := dialer.DialContext(setup, "tcp", identity.server)
+	conn, err := dialer.DialContext(setup, "tcp", account.IMAP)
 	if err != nil {
 		return connection{}, mail.ErrUnavailable
 	}
@@ -83,8 +110,17 @@ func (a *Adapter) dial(ctx context.Context, identity login, changes chan<- struc
 			}
 		}},
 	})
-	session := connection{client, conn}
-	if err := client.Login(identity.user, identity.password).Wait(); err != nil || setup.Err() != nil {
+	session := connection{client: client, network: conn, expires: token.Expiry}
+	if account.OAuth.ID != "" {
+		if token.Value == "" || !token.Expiry.After(time.Now()) {
+			session.close()
+			return connection{}, mail.ErrOAuthRequired
+		}
+		err = client.Authenticate(&mailauth.SASL{User: account.User, Token: token.Value})
+	} else {
+		err = client.Login(account.User, account.Password).Wait()
+	}
+	if err != nil || setup.Err() != nil {
 		session.close()
 		return connection{}, mail.ErrUnavailable
 	}
@@ -139,11 +175,11 @@ func (a *Adapter) run(ctx context.Context, account mail.Account, f func(*imapcli
 			<-a.tools
 		}
 	}()
-	identity := login{account.IMAP, account.User, account.Password}
+	identity := login{account.ID, account.IMAP, account.User, account.Password}
 	session := a.take(identity)
 	if session.client == nil {
 		var err error
-		session, err = a.dial(ctx, identity, nil)
+		session, err = a.dial(ctx, account, nil)
 		if err != nil {
 			return err
 		}
@@ -152,7 +188,11 @@ func (a *Adapter) run(ctx context.Context, account mail.Account, f func(*imapcli
 	err := f(session.client)
 	if stop() && err == nil && ctx.Err() == nil {
 		a.mu.Lock()
-		a.idle = append(a.idle, pooled{session, identity, time.Now().Add(time.Minute)})
+		expiry := time.Now().Add(time.Minute)
+		if !session.expires.IsZero() && expiry.After(session.expires) {
+			expiry = session.expires
+		}
+		a.idle = append(a.idle, pooled{session, identity, expiry})
 		<-a.tools
 		released = true
 		a.mu.Unlock()

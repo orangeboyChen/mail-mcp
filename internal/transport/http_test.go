@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/qqmail-mcp/internal/app"
-	"github.com/orangeboyChen/qqmail-mcp/internal/events"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/app"
+	"github.com/orangeboyChen/mail-mcp/internal/events"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 )
 
 type eventError struct{}

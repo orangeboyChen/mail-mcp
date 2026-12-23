@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
 )
 
 type Failure struct {
@@ -116,7 +116,7 @@ func (s *session) request(ctx context.Context, cmd string, root node, timeout ti
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	u := *s.endpoint
-	u.RawQuery = url.Values{"Cmd": {cmd}, "User": {s.account.EASUser}, "DeviceId": {s.device}, "DeviceType": {"QQMailMCP"}}.Encode()
+	u.RawQuery = url.Values{"Cmd": {cmd}, "User": {s.account.EASUser}, "DeviceId": {s.device}, "DeviceType": {"MailMCP"}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(encode(root)))
 	if err != nil {
 		return node{}, ErrUnavailable

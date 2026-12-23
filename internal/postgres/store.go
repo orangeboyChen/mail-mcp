@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 )
 
 //go:embed schema.sql
@@ -54,12 +54,7 @@ func Open(ctx context.Context, url string, max int, key []byte, issuer, resource
 		return nil, errors.New("cannot migrate PostgreSQL schema")
 	}
 	if len(key) != 0 {
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			p.Close()
-			return nil, err
-		}
-		s.seal, err = cipher.NewGCM(block)
+		s.seal, err = makeSeal(key)
 		if err != nil {
 			p.Close()
 			return nil, err
@@ -68,23 +63,39 @@ func Open(ctx context.Context, url string, max int, key []byte, issuer, resource
 	return s, nil
 }
 
-func (s *Store) Encrypt(id string, key []byte) ([]byte, error) {
-	if s.seal == nil {
-		return nil, errors.New("event encryption unavailable")
+func makeSeal(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
 	}
-	nonce := make([]byte, s.seal.NonceSize())
+	return cipher.NewGCM(block)
+}
+
+func encrypt(seal cipher.AEAD, id string, key []byte) ([]byte, error) {
+	if seal == nil {
+		return nil, errors.New("encryption unavailable")
+	}
+	nonce := make([]byte, seal.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	return s.seal.Seal(nonce, nonce, key, []byte(id)), nil
+	return seal.Seal(nonce, nonce, key, []byte(id)), nil
+}
+
+func decrypt(seal cipher.AEAD, id string, encrypted []byte) ([]byte, error) {
+	if seal == nil || len(encrypted) < seal.NonceSize() {
+		return nil, errors.New("invalid stored secret")
+	}
+	n := seal.NonceSize()
+	return seal.Open(nil, encrypted[:n], encrypted[n:], []byte(id))
+}
+
+func (s *Store) Encrypt(id string, key []byte) ([]byte, error) {
+	return encrypt(s.seal, id, key)
 }
 
 func (s *Store) Decrypt(id string, encrypted []byte) ([]byte, error) {
-	if s.seal == nil || len(encrypted) < s.seal.NonceSize() {
-		return nil, errors.New("invalid stored event secret")
-	}
-	n := s.seal.NonceSize()
-	return s.seal.Open(nil, encrypted[:n], encrypted[n:], []byte(id))
+	return decrypt(s.seal, id, encrypted)
 }
 
 func (s *Store) Active(ctx context.Context, id gateway.Identity) (bool, error) {
@@ -102,7 +113,7 @@ func (s *Store) active(ctx context.Context, q Query, id gateway.Identity) (bool,
 		return false, nil
 	}
 	var ok bool
-	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM qqmail_oauth_grants
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mail_mcp_oauth_grants
 		WHERE id=$1 AND subject=$2 AND issuer=$3 AND resource=$4 AND expires_at>clock_timestamp())`,
 		id.Grant, id.Principal, s.issuer, s.resource).Scan(&ok)
 	return ok, err
@@ -132,7 +143,7 @@ func scanSub(row pgx.Row) (Subscription, error) {
 }
 
 func (s *Store) Subscription(ctx context.Context, tx pgx.Tx, id string) (Subscription, error) {
-	sub, err := scanSub(tx.QueryRow(ctx, "SELECT "+subscriptionColumns+" FROM qqmail_subscriptions WHERE id=$1 FOR UPDATE", id))
+	sub, err := scanSub(tx.QueryRow(ctx, "SELECT "+subscriptionColumns+" FROM mail_mcp_subscriptions WHERE id=$1 FOR UPDATE", id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Subscription{}, nil
 	}
@@ -141,11 +152,11 @@ func (s *Store) Subscription(ctx context.Context, tx pgx.Tx, id string) (Subscri
 
 func (s *Store) PutSubscription(ctx context.Context, tx pgx.Tx, sub Subscription, targets []Baseline, reset bool) error {
 	if reset {
-		if _, err := tx.Exec(ctx, "DELETE FROM qqmail_subscriptions WHERE id=$1", sub.ID); err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM mail_mcp_subscriptions WHERE id=$1", sub.ID); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO qqmail_subscriptions(`+subscriptionColumns+`)
+	_, err := tx.Exec(ctx, `INSERT INTO mail_mcp_subscriptions(`+subscriptionColumns+`)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO UPDATE SET grant_id=excluded.grant_id,secret=excluded.secret,
 		previous_secret=excluded.previous_secret,rotation_until=excluded.rotation_until,verified_until=excluded.verified_until,expires=excluded.expires`,
 		sub.ID, sub.Principal, sub.Grant, sub.Filters, sub.URL, sub.Secret, sub.Previous, sub.Rotation, sub.Verified, sub.Expires)
@@ -153,7 +164,7 @@ func (s *Store) PutSubscription(ctx context.Context, tx pgx.Tx, sub Subscription
 		return err
 	}
 	for _, t := range targets {
-		if _, err = tx.Exec(ctx, `INSERT INTO qqmail_targets(sub_id,account,folder,epoch,first_uid)
+		if _, err = tx.Exec(ctx, `INSERT INTO mail_mcp_targets(sub_id,account,folder,epoch,first_uid)
 		 VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, sub.ID, t.Account, t.Folder, t.Epoch, t.First); err != nil {
 			return err
 		}
@@ -162,7 +173,7 @@ func (s *Store) PutSubscription(ctx context.Context, tx pgx.Tx, sub Subscription
 }
 
 func (s *Store) Unsubscribe(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, "DELETE FROM qqmail_subscriptions WHERE id=$1", id)
+	_, err := tx.Exec(ctx, "DELETE FROM mail_mcp_subscriptions WHERE id=$1", id)
 	return err
 }
 
@@ -176,7 +187,7 @@ func (s *Store) SubscriptionTx(ctx context.Context, id string, fn func(pgx.Tx) e
 }
 
 func (s *Store) Verified(ctx context.Context, tx pgx.Tx, id gateway.Identity, url string) ([]Subscription, error) {
-	rows, err := tx.Query(ctx, "SELECT "+subscriptionColumns+` FROM qqmail_subscriptions
+	rows, err := tx.Query(ctx, "SELECT "+subscriptionColumns+` FROM mail_mcp_subscriptions
 		WHERE principal=$1 AND url=$2 AND verified_until>clock_timestamp() AND expires>clock_timestamp() LIMIT 100`, id.Principal, url)
 	if err != nil {
 		return nil, err
@@ -185,16 +196,16 @@ func (s *Store) Verified(ctx context.Context, tx pgx.Tx, id gateway.Identity, ur
 }
 
 func (s *Store) Clean(ctx context.Context) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM qqmail_subscriptions WHERE expires<=clock_timestamp();
-		DELETE FROM qqmail_confirmations WHERE created<clock_timestamp()-interval '30 days';
-		DELETE FROM qqmail_suppressions WHERE expires<=clock_timestamp();
-		UPDATE qqmail_subscriptions SET previous_secret=NULL,rotation_until=NULL WHERE rotation_until<=clock_timestamp()`)
+	_, err := s.Pool.Exec(ctx, `DELETE FROM mail_mcp_subscriptions WHERE expires<=clock_timestamp();
+		DELETE FROM mail_mcp_confirmations WHERE created<clock_timestamp()-interval '30 days';
+		DELETE FROM mail_mcp_suppressions WHERE expires<=clock_timestamp();
+		UPDATE mail_mcp_subscriptions SET previous_secret=NULL,rotation_until=NULL WHERE rotation_until<=clock_timestamp()`)
 	return err
 }
 
 func (s *Store) Suppress(ctx context.Context, account, id string) error {
 	hash := sha256.Sum256([]byte(id))
-	_, err := s.Pool.Exec(ctx, `INSERT INTO qqmail_suppressions(account,message_hash) VALUES ($1,$2)
+	_, err := s.Pool.Exec(ctx, `INSERT INTO mail_mcp_suppressions(account,message_hash) VALUES ($1,$2)
 		ON CONFLICT(account,message_hash) DO UPDATE SET expires=excluded.expires`, account, hash[:])
 	return err
 }
@@ -205,6 +216,6 @@ func (s *Store) Suppressed(ctx context.Context, tx pgx.Tx, account, id string) (
 	}
 	hash := sha256.Sum256([]byte(id))
 	var ok bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM qqmail_suppressions WHERE account=$1 AND message_hash=$2 AND expires>clock_timestamp())`, account, hash[:]).Scan(&ok)
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mail_mcp_suppressions WHERE account=$1 AND message_hash=$2 AND expires>clock_timestamp())`, account, hash[:]).Scan(&ok)
 	return ok, err
 }

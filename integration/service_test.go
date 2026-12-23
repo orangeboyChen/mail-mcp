@@ -32,15 +32,15 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/jackc/pgx/v5"
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/qqmail-mcp/internal/app"
-	"github.com/orangeboyChen/qqmail-mcp/internal/events"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
-	"github.com/orangeboyChen/qqmail-mcp/internal/imapmail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
-	"github.com/orangeboyChen/qqmail-mcp/internal/smtpmail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/transport"
-	"github.com/orangeboyChen/qqmail-mcp/internal/webhook"
+	"github.com/orangeboyChen/mail-mcp/internal/app"
+	"github.com/orangeboyChen/mail-mcp/internal/events"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
+	"github.com/orangeboyChen/mail-mcp/internal/transport"
+	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 const (
@@ -62,7 +62,7 @@ func db(t *testing.T, oauth bool) *postgres.Store {
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, dbURL)
 	g.Expect(err).NotTo(HaveOccurred())
-	name := "qqmail_" + strings.ToLower(rand.Text())
+	name := "mail_mcp_" + strings.ToLower(rand.Text())
 	_, err = admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize())
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() {
@@ -86,7 +86,7 @@ func db(t *testing.T, oauth bool) *postgres.Store {
 	t.Cleanup(s.Pool.Close)
 	if oauth {
 		_, err = s.Pool.Exec(ctx, `CREATE TABLE fake_grants(id text PRIMARY KEY,subject text,issuer text,resource text,expires_at timestamptz,revoked boolean);
-			CREATE VIEW qqmail_oauth_grants AS SELECT id,subject,issuer,resource,expires_at FROM fake_grants WHERE NOT revoked`)
+			CREATE VIEW mail_mcp_oauth_grants AS SELECT id,subject,issuer,resource,expires_at FROM fake_grants WHERE NOT revoked`)
 		g.Expect(err).NotTo(HaveOccurred())
 		_, err = s.Pool.Exec(ctx, `INSERT INTO fake_grants VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour',false)`, grant, principal, issuer, resource)
 		g.Expect(err).NotTo(HaveOccurred())
@@ -94,7 +94,7 @@ func db(t *testing.T, oauth bool) *postgres.Store {
 	return s
 }
 
-func mockIMAP(t *testing.T, caps imap.CapSet, idle ...chan *imapserver.UpdateWriter) (*imapmail.Adapter, mail.Account, *imapmemserver.User) {
+func mockIMAP(t *testing.T, caps imap.CapSet, wrap ...func(imapserver.Session) imapserver.Session) (*imapmail.Adapter, mail.Account, *imapmemserver.User) {
 	t.Helper()
 	g := NewWithT(t)
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
@@ -111,8 +111,8 @@ func mockIMAP(t *testing.T, caps imap.CapSet, idle ...chan *imapserver.UpdateWri
 	}
 	ms.AddUser(u)
 	s := imapserver.New(&imapserver.Options{Caps: caps, NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-		if len(idle) > 0 {
-			return syntheticIdle{ms.NewSession(), idle[0]}, nil, nil
+		if len(wrap) > 0 {
+			return wrap[0](ms.NewSession()), nil, nil
 		}
 		return ms.NewSession(), nil, nil
 	}})
@@ -268,7 +268,7 @@ func reverseGateway(t *testing.T, h http.Handler) *httptest.Server {
 	p := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(u)
 		for name := range p.Out.Header {
-			if strings.HasPrefix(name, "X-Qqmail-") || name == "Authorization" {
+			if strings.HasPrefix(name, "X-Mail-Mcp-") || name == "Authorization" {
 				p.Out.Header.Del(name)
 			}
 		}
@@ -378,7 +378,7 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(string(view["result"])).To(ContainSubstring("中文"))
 	rotated := subscribe(receiver.replacement, "incident", callback.URL+"/hook")
 	g.Expect(string(rotated["result"])).To(ContainSubstring(result.ID))
-	_, err = store.Pool.Exec(t.Context(), "UPDATE qqmail_outbox SET next_attempt=clock_timestamp()-interval '1 second'")
+	_, err = store.Pool.Exec(t.Context(), "UPDATE mail_mcp_outbox SET next_attempt=clock_timestamp()-interval '1 second'")
 	g.Expect(err).NotTo(HaveOccurred())
 	restarted := makeEvents()
 	ok, err := restarted.Deliver(t.Context())
@@ -714,7 +714,7 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 func TestIdleWakeupPrecedesHeartbeat(t *testing.T) {
 	g := NewWithT(t)
 	idling := make(chan *imapserver.UpdateWriter, 1)
-	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIdle: {}}, idling)
+	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIdle: {}}, func(session imapserver.Session) imapserver.Session { return syntheticIdle{session, idling} })
 	a.Heartbeat = 5 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -1103,7 +1103,7 @@ func TestSubscriptionExpirationAndFailingBaseline(t *testing.T) {
 	g.Expect(ok).To(BeTrue())
 	g.Expect(e.Reconcile(ctx, w, account)).To(Succeed())
 	s.Release(ctx, w)
-	_, err = s.Pool.Exec(ctx, "UPDATE qqmail_subscriptions SET expires=clock_timestamp()-interval '1 second'")
+	_, err = s.Pool.Exec(ctx, "UPDATE mail_mcp_subscriptions SET expires=clock_timestamp()-interval '1 second'")
 	g.Expect(err).NotTo(HaveOccurred())
 	ok, err = e.Deliver(ctx)
 	g.Expect(err).NotTo(HaveOccurred())

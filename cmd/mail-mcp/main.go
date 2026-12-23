@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,20 +14,23 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/orangeboyChen/qqmail-mcp/internal/app"
-	"github.com/orangeboyChen/qqmail-mcp/internal/config"
-	"github.com/orangeboyChen/qqmail-mcp/internal/eas"
-	"github.com/orangeboyChen/qqmail-mcp/internal/events"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
-	"github.com/orangeboyChen/qqmail-mcp/internal/imapmail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
-	"github.com/orangeboyChen/qqmail-mcp/internal/smtpmail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/transport"
-	"github.com/orangeboyChen/qqmail-mcp/internal/webhook"
+	"github.com/orangeboyChen/mail-mcp/internal/app"
+	"github.com/orangeboyChen/mail-mcp/internal/config"
+	"github.com/orangeboyChen/mail-mcp/internal/eas"
+	"github.com/orangeboyChen/mail-mcp/internal/events"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
+	"github.com/orangeboyChen/mail-mcp/internal/transport"
+	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 func main() {
 	stdio := flag.Bool("stdio", false, "Serve MCP tools over standard input and output")
+	authorize := flag.String("authorize", "", "Authorize a configured Gmail or Outlook.com mailbox")
 	probe := flag.String("probe", "", "Check the loopback liveness or readiness endpoint")
 	flag.Parse()
 	if *probe != "" {
@@ -38,7 +42,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *stdio); err != nil {
+	if err := run(ctx, *stdio, *authorize); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
 	}
@@ -60,7 +64,10 @@ func probeLoopback(path string) error {
 	return nil
 }
 
-func run(ctx context.Context, stdio bool) error {
+func run(ctx context.Context, stdio bool, authorize string) error {
+	if stdio && authorize != "" {
+		return errors.New("choose stdio or mailbox authorization")
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -81,7 +88,30 @@ func run(ctx context.Context, stdio bool) error {
 	}
 	imap := imapmail.New(cfg.Timeout, cfg.Heartbeat, cfg.MaxMessage, cfg.MaxPart, cfg.Connections, cfg.Watchers)
 	defer imap.Close()
-	service := &app.Service{Accounts: cfg.Accounts, Mailbox: imap, Sender: smtpmail.New(cfg.Timeout, cfg.Connections), Store: store, Events: cfg.Events}
+	smtp := smtpmail.New(cfg.Timeout, cfg.Connections)
+	var mailOAuth *mailauth.Manager
+	if len(cfg.ProviderKey) != 0 {
+		vault, err := postgres.NewProviderVault(store, cfg.ProviderKey)
+		if err != nil {
+			return err
+		}
+		mailOAuth = mailauth.New(vault, cfg.Timeout)
+		imap.Tokens, smtp.Tokens = mailOAuth, mailOAuth
+	}
+	if authorize != "" {
+		account, err := authorizationAccount(cfg.Accounts, authorize)
+		if err != nil {
+			return err
+		}
+		err = mailOAuth.Authorize(ctx, account, os.Stderr, func(ctx context.Context, token mail.AccessToken) error {
+			return imap.CheckOAuth(ctx, account, token)
+		})
+		if err == nil {
+			fmt.Fprintln(os.Stderr, "Mailbox authorization saved.")
+		}
+		return err
+	}
+	service := &app.Service{Accounts: cfg.Accounts, Mailbox: imap, Sender: smtp, Store: store, Events: cfg.Events}
 	mcpServer := transport.Server(service)
 	if stdio {
 		if cfg.Events {
@@ -160,4 +190,16 @@ func run(ctx context.Context, stdio bool) error {
 		return nil
 	}
 	return err
+}
+
+func authorizationAccount(accounts []mail.Account, id string) (mail.Account, error) {
+	for _, a := range accounts {
+		if a.ID == id {
+			if a.OAuth.ID == "" {
+				return mail.Account{}, errors.New("configured mailbox does not use OAuth")
+			}
+			return a, nil
+		}
+	}
+	return mail.Account{}, errors.New("unknown mailbox account ID")
 }

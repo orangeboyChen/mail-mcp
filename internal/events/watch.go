@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/orangeboyChen/qqmail-mcp/internal/imapmail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 )
 
 const leaseTime = 45 * time.Second
@@ -280,16 +280,20 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 	delay := time.Second
 	failures := 0
 	unreliable := false
+	strategy := a.EventSource
+	if strategy == "" {
+		strategy = s.Strategy
+	}
 	for ctx.Err() == nil {
 		var listener mail.Listener
 		mode := "imap-idle"
 		switch {
-		case s.Strategy == "eas":
+		case strategy == "eas":
 			mode = "eas"
 			listener, err = s.EAS.Open(ctx, a, t.Folder)
 		default:
 			listener, err = s.Idle.Open(ctx, a, t.Folder)
-			if s.Strategy == "auto" && (errors.Is(err, imapmail.ErrNoIdle) || failures >= 3 || unreliable) && a.EASURL != "" {
+			if strategy == "auto" && (errors.Is(err, imapmail.ErrNoIdle) || failures >= 3 || unreliable) && a.EASURL != "" {
 				if listener != nil {
 					listener.Close()
 				}
@@ -304,7 +308,7 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 		}
 		if err == nil {
 			s.Log.Info("mail watcher started", "source", mode)
-			err = s.watchSession(ctx, w, a, listener, mode)
+			err = s.watchSession(ctx, w, a, listener, mode, strategy)
 			listener.Close()
 		}
 		if ctx.Err() != nil {
@@ -316,6 +320,9 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 		reason := "push provider unavailable or disconnected"
 		if errors.Is(err, errMissingPush) {
 			reason = errMissingPush.Error()
+		}
+		if errors.Is(err, mail.ErrOAuthRequired) {
+			reason = mail.ErrOAuthRequired.Error()
 		}
 		if errors.Is(err, imapmail.ErrNoIdle) {
 			reason = "IMAP server does not advertise IDLE; configure EAS or enable explicit polling"
@@ -330,7 +337,7 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 
 var errMissingPush = errors.New("IMAP IDLE missed repeated arrival notifications")
 
-func (s *Service) watchSession(ctx context.Context, w postgres.Watch, a mail.Account, l mail.Listener, mode string) error {
+func (s *Service) watchSession(ctx context.Context, w postgres.Watch, a mail.Account, l mail.Listener, mode, strategy string) error {
 	heartbeat := false
 	missed := 0
 	for ctx.Err() == nil {
@@ -348,7 +355,7 @@ func (s *Service) watchSession(ctx context.Context, w postgres.Watch, a mail.Acc
 			s.Log.Info("mail arrival reconciliation committed", "source", mode, "arrival_count", found)
 			if heartbeat && mode == "imap-idle" {
 				missed++
-				if missed >= 2 && s.Strategy == "auto" && a.EASURL != "" {
+				if missed >= 2 && strategy == "auto" && a.EASURL != "" {
 					return errMissingPush
 				}
 			} else {

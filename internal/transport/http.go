@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/orangeboyChen/qqmail-mcp/internal/events"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/events"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 )
 
 type RPCEvents interface {
@@ -157,7 +157,7 @@ func Metrics(ctx context.Context, w io.Writer, s *events.Service) error {
 		{"deliveries_total", fmt.Sprint(s.Delivered.Load())}, {"delivery_retries_total", fmt.Sprint(s.Retried.Load())},
 		{"delivery_dropped_total", fmt.Sprint(s.Dropped.Load())},
 	} {
-		if _, err := fmt.Fprintf(w, "qqmail_%s %s\n", metric.name, metric.value); err != nil {
+		if _, err := fmt.Fprintf(w, "mail_mcp_%s %s\n", metric.name, metric.value); err != nil {
 			return err
 		}
 	}

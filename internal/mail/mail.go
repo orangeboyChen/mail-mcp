@@ -19,7 +19,35 @@ var (
 	ErrAmbiguous   = errors.New("mail operation outcome uncertain; verify it before another attempt")
 )
 
+const (
+	ProviderQQ      = "qq"
+	ProviderGmail   = "gmail"
+	ProviderOutlook = "outlook"
+	ProviderGeneric = "generic"
+
+	SMTPImplicitTLS = "implicit"
+	SMTPStartTLS    = "starttls"
+)
+
+type OAuthClient struct {
+	ID     string `json:"client_id"`
+	Secret string `json:"client_secret,omitempty"`
+}
+
+type AccessToken struct {
+	Value  string
+	Expiry time.Time
+}
+
+type TokenProvider interface {
+	Token(context.Context, Account) (AccessToken, error)
+}
+
+var ErrOAuthRequired = errors.New("mailbox authorization is required; ask the operator to authorize the account")
+
 type Account struct {
+	Provider, SMTPTLS, EventSource                         string
+	OAuth                                                  OAuthClient
 	ID, Address, User, Password, IMAP, SMTP, Drafts, Trash string
 	EASURL, EASUser, EASPassword, EASVersion               string
 	Access                                                 map[string]Permissions

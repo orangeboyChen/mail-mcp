@@ -1,17 +1,38 @@
 [
   {
-    "id": "personal",
-    "address": "account@example.invalid",
-    "authorization_code": "replace-with-the-application-authorization-code",
-    "imap": "imap.qq.com:993",
-    "smtp": "smtp.qq.com:465",
+    "id": "personal-qq",
+    "provider": "qq",
+    "address": "qq-account@example.invalid",
+    "authorization_code": "replace-with-the-qq-application-authorization-code",
     "drafts": "Drafts",
     "trash": "Deleted Messages",
     "access": {
-      "local:admin": {
-        "organize": false,
-        "send": false
-      }
+      "local:admin": {}
+    }
+  },
+  {
+    "id": "personal-gmail",
+    "provider": "gmail",
+    "address": "gmail-account@example.invalid",
+    "oauth": {
+      "client_id": "replace-with-a-google-desktop-client-id",
+      "client_secret": "replace-with-the-google-desktop-client-secret"
+    },
+    "event_source": "imap-idle",
+    "access": {
+      "local:admin": {}
+    }
+  },
+  {
+    "id": "personal-outlook",
+    "provider": "outlook",
+    "address": "outlook-account@example.invalid",
+    "oauth": {
+      "client_id": "replace-with-a-microsoft-public-client-id"
+    },
+    "event_source": "imap-idle",
+    "access": {
+      "local:admin": {}
     }
   }
 ]

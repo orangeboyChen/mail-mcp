@@ -1,12 +1,12 @@
 # Provision shared PostgreSQL and both Secrets before applying. Replace images
-# with your pinned QQ Mail and identity-enabled MCP Auth Sidecar image digests.
+# with your pinned Mail MCP and identity-enabled MCP Auth Sidecar image digests.
 apiVersion: v1
 kind: Service
 metadata:
-  name: qqmail-mcp
+  name: mail-mcp
 spec:
   selector:
-    app: qqmail-mcp
+    app: mail-mcp
   ports:
     - name: gateway
       port: 8080
@@ -15,16 +15,16 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: qqmail-mcp
+  name: mail-mcp
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: qqmail-mcp
+      app: mail-mcp
   template:
     metadata:
       labels:
-        app: qqmail-mcp
+        app: mail-mcp
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -42,7 +42,7 @@ spec:
               containerPort: 8080
           envFrom:
             - secretRef:
-                name: qqmail-gateway
+                name: mail-mcp-gateway
           env:
             - name: UPSTREAM_URL
               value: http://127.0.0.1:8081/mcp
@@ -63,26 +63,26 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-        - name: qqmail
-          image: your-registry.example/qqmail-mcp:review
+        - name: mail-mcp
+          image: your-registry.example/mail-mcp:review
           envFrom:
             - secretRef:
-                name: qqmail-backend
+                name: mail-mcp-backend
           env:
-            - name: QQMAIL_EVENTS
+            - name: MAIL_MCP_EVENTS
               value: "true"
-            - name: QQMAIL_ACCOUNTS_FILE
-              value: /run/qqmail/accounts.json
+            - name: MAIL_MCP_ACCOUNTS_FILE
+              value: /run/mail-mcp/accounts.json
           volumeMounts:
             - name: accounts
-              mountPath: /run/qqmail
+              mountPath: /run/mail-mcp
               readOnly: true
           readinessProbe:
             exec:
-              command: [/qqmail-mcp, -probe, readyz]
+              command: [/mail-mcp, -probe, readyz]
           livenessProbe:
             exec:
-              command: [/qqmail-mcp, -probe, healthz]
+              command: [/mail-mcp, -probe, healthz]
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -91,5 +91,5 @@ spec:
       volumes:
         - name: accounts
           secret:
-            secretName: qqmail-accounts
+            secretName: mail-mcp-accounts
             defaultMode: 0440

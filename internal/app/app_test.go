@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/qqmail-mcp/internal/gateway"
-	"github.com/orangeboyChen/qqmail-mcp/internal/mail"
-	"github.com/orangeboyChen/qqmail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"go.uber.org/mock/gomock"
 )
 

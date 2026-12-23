@@ -28,7 +28,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.machine }}
-      LOCAL_IMAGE: qqmail-mcp:smoke
+      LOCAL_IMAGE: mail-mcp:smoke
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Select a native Docker builder

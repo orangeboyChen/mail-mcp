@@ -4,8 +4,8 @@ image=${1:?Image reference required}
 bearer=synthetic-docker-smoke-bearer-000000000
 test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '65532:65532'
 container=$(docker run -d --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  -p 127.0.0.1::8081 -e QQMAIL_LISTEN=0.0.0.0:8081 -e QQMAIL_BEARER_TOKEN="$bearer" \
-  -e 'QQMAIL_ACCOUNTS=[{"id":"test","address":"mock@example.invalid","authorization_code":"synthetic","access":{"direct":{}}}]' \
+  -p 127.0.0.1::8081 -e MAIL_MCP_LISTEN=0.0.0.0:8081 -e MAIL_MCP_BEARER_TOKEN="$bearer" \
+  -e 'MAIL_MCP_ACCOUNTS=[{"id":"test","address":"mock@example.invalid","authorization_code":"synthetic","access":{"direct":{}}}]' \
   "$image")
 trap 'docker rm -f "$container" >/dev/null' EXIT
 url=http://$(docker port "$container" 8081/tcp)
