@@ -74,6 +74,15 @@ button:disabled { cursor: progress; opacity: .58; }
 .check { font-size: 13px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
   input { margin: 0; width: 16px; height: 16px; accent-color: $accent; }
 }
+#notification-folders { margin: 12px 0 0; padding: 0; border: 0; min-inline-size: 0;
+  legend { padding: 0; font-size: 13px; font-weight: 650; }
+  &:disabled { opacity: .65; }
+}
+#folder-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 8px 14px; margin-top: 8px;
+  .check { white-space: normal; overflow-wrap: anywhere; }
+  input { flex: 0 0 auto; }
+}
+.folder-status { margin: 9px 0 0; font-size: 13px; color: $muted; &:empty { display: none; } }
 .remove-access { width: 29px; height: 29px; border-radius: 6px; border: 1px solid $line; color: $muted; background: $paper; padding: 0; font-size: 18px; }
 .inline-button { border: 0; background: transparent; color: $accent; font-size: 13px; font-weight: 720; padding: 4px 0; }
 summary { cursor: pointer; font-size: 14px; font-weight: 700; }

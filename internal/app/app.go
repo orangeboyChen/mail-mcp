@@ -26,6 +26,7 @@ type Service struct {
 }
 
 type AccountInfo struct {
+	Name        string             `json:"name"`
 	ID          string             `json:"id"`
 	Address     string             `json:"address"`
 	Provider    string             `json:"provider,omitempty"`
@@ -48,7 +49,7 @@ func (s *Service) List(ctx context.Context) ([]AccountInfo, error) {
 	}
 	for _, a := range accounts {
 		if p, ok := a.Access[id.Principal]; ok {
-			out = append(out, AccountInfo{ID: a.ID, Address: a.Address, Provider: a.Provider, Permissions: p})
+			out = append(out, AccountInfo{Name: a.Name(), ID: a.ID, Address: a.Address, Provider: a.Provider, Permissions: p})
 		}
 	}
 	return out, nil

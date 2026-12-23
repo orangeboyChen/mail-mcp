@@ -4,7 +4,7 @@ Mail MCP exposes multiple configured mailboxes from one endpoint as typed MCP to
 
 ## Connect mailboxes
 
-Configure any mix of provider accounts in one instance. Each account has a stable ID and its own principal permissions. Call `list_accounts` to discover account IDs, then select one for mailbox operations. An event subscription with no account filter covers the authorized mailboxes.
+Configure any mix of provider accounts in one instance. Each account has a stable ID and its own principal permissions. Use `search_all_messages` to search your authorized accounts together. Call `list_accounts` for account IDs when you need a tool scoped to one mailbox.
 
 | Provider | IMAP | SMTP | Mailbox credentials |
 | --- | --- | --- | --- |
@@ -21,17 +21,26 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 
 ## Administration
 
-The optional web console manages mailbox settings, provider OAuth, permissions, and connectivity from one page. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
+The optional web console manages mailbox settings, provider OAuth, permissions, connectivity, and notification folders from one page. It generates a stable ID when you add a mailbox and lets you edit the display name. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
 
 ## Mail tools
 
 | Tools | Behavior |
 | --- | --- |
 | `list_accounts`, `check_connectivity`, `list_folders` | Enumerate the authorized accounts, verify IMAP login, and discover exact folder names. |
+| `search_all_messages` | Search every authorized account in one call. Defaults to Inbox. Use `all_folders: true` to include other folders. Each group identifies the account and folder. |
 | `list_messages`, `search_messages` | List recent or unread mail and filter by sender, recipient, subject, body, dates, and system flags. Follow `next_cursor` even when a sparse page is empty. |
 | `read_message`, `list_attachments`, `download_attachment` | Use IMAP EXAMINE and BODY.PEEK. Messages and attachments are bounded. HTML is returned as untrusted text and attachment data as Base64. |
 | `set_message_flag` | Set or clear read and flagged states with organize permission. |
 | `preview_mail_operation`, `confirm_mail_operation` | Preview and explicitly confirm `draft`, `send`, `reply`, `reply_all`, `forward`, `move`, or `trash`. Use the exact same operation and confirmation ID on retry. |
+
+For example, an MCP client can find unread mail across all connected inboxes with these `tools/call` parameters:
+
+```json
+{"name":"search_all_messages","arguments":{"search":{"unread":true}}}
+```
+
+Use `search.since` for arrivals since a calendar date, including messages already marked read. Results are grouped by account and folder and ordered within each folder by descending UID. Continue a folder with `search_messages` using its `next_message_cursor`. For another page of folders, pass `next_folder_page` as `after` with the same search parameters. A connection failure in one mailbox is reported alongside any results from other mailboxes.
 
 Message IDs encode account, mailbox, UIDVALIDITY, and UID. They are opaque to clients and become stale after a mailbox UIDVALIDITY change. IMAP and MIME decoding handle UTF-8 and GBK/GB18030. Replies derive headers from the original message and write `In-Reply-To` and `References`. Forwarding quotes the text of the original message. Attachment content is available through the read tools. Outgoing compose is plain text.
 
@@ -39,7 +48,7 @@ Send and organize permissions are independent. With PostgreSQL enabled, a confir
 
 ## Events
 
-`email.received` accepts optional `account`, `folder`, `sender`, and `subject` filters. The default folder is `INBOX`. Sender and subject match case-insensitive substrings. The callback contains only the opaque message ID, account ID, folder, receipt time, and protocol envelope. ChatGPT can call `read_message` for details.
+`email.received` accepts optional `account`, `folder`, `sender`, and `subject` filters. Omit `account` and `folder` to use each authorized mailbox’s notification selection. The default selection is Inbox. Explicit filters narrow this scope. Sender and subject match case-insensitive substrings. The callback contains only the opaque message ID, account ID, folder, receipt time, and protocol envelope. ChatGPT can call `read_message` for details.
 
 The service creates an IMAP UID baseline when the subscription becomes active. IDLE EXISTS or EAS Ping wakes reconciliation. PostgreSQL coordinates account/folder watchers, advances checkpoints and queues deliveries in a transaction, and serializes claims across replicas. Signing keys are encrypted with an operator-supplied key. Callback requests require HTTPS, resolve and pin validated addresses, check certificates against the original hostname, and reject redirects.
 

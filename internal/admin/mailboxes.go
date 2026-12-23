@@ -1,8 +1,11 @@
 package admin
 
 import (
+	"crypto/rand"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/orangeboyChen/mail-mcp/internal/config"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
@@ -17,30 +20,32 @@ type mailboxInput struct {
 }
 
 type mailboxView struct {
-	ID          string                      `json:"id"`
-	Address     string                      `json:"address"`
-	Provider    string                      `json:"provider"`
-	User        string                      `json:"user"`
-	Enabled     bool                        `json:"enabled"`
-	Version     int64                       `json:"version"`
-	Configured  bool                        `json:"configured"`
-	Linked      bool                        `json:"linked"`
-	ClientID    string                      `json:"oauth_client_id,omitempty"`
-	IMAP        string                      `json:"imap"`
-	SMTP        string                      `json:"smtp"`
-	SMTPTLS     string                      `json:"smtp_tls"`
-	EventSource string                      `json:"event_source,omitempty"`
-	Drafts      string                      `json:"drafts,omitempty"`
-	Trash       string                      `json:"trash,omitempty"`
-	EASURL      string                      `json:"eas_url,omitempty"`
-	EASUser     string                      `json:"eas_user,omitempty"`
-	EASVersion  string                      `json:"eas_version,omitempty"`
-	Access      map[string]mail.Permissions `json:"access"`
+	DisplayName   string                      `json:"display_name"`
+	Notifications *mail.NotificationPolicy    `json:"notifications,omitempty"`
+	ID            string                      `json:"id"`
+	Address       string                      `json:"address"`
+	Provider      string                      `json:"provider"`
+	User          string                      `json:"user"`
+	Enabled       bool                        `json:"enabled"`
+	Version       int64                       `json:"version"`
+	Configured    bool                        `json:"configured"`
+	Linked        bool                        `json:"linked"`
+	ClientID      string                      `json:"oauth_client_id,omitempty"`
+	IMAP          string                      `json:"imap"`
+	SMTP          string                      `json:"smtp"`
+	SMTPTLS       string                      `json:"smtp_tls"`
+	EventSource   string                      `json:"event_source,omitempty"`
+	Drafts        string                      `json:"drafts,omitempty"`
+	Trash         string                      `json:"trash,omitempty"`
+	EASURL        string                      `json:"eas_url,omitempty"`
+	EASUser       string                      `json:"eas_user,omitempty"`
+	EASVersion    string                      `json:"eas_version,omitempty"`
+	Access        map[string]mail.Permissions `json:"access"`
 }
 
 func (s *Server) view(r *http.Request, rec postgres.MailboxRecord) (mailboxView, error) {
 	a := rec.Account
-	out := mailboxView{ID: a.ID, Address: a.Address, Provider: a.Provider, User: a.User, Enabled: rec.Enabled, Version: rec.Version,
+	out := mailboxView{DisplayName: a.Name(), Notifications: a.Notifications, ID: a.ID, Address: a.Address, Provider: a.Provider, User: a.User, Enabled: rec.Enabled, Version: rec.Version,
 		Configured: a.Password != "" || a.OAuth.ID != "", ClientID: a.OAuth.ID, IMAP: a.IMAP, SMTP: a.SMTP, SMTPTLS: a.SMTPTLS,
 		EventSource: a.EventSource, Drafts: a.Drafts, Trash: a.Trash, EASURL: a.EASURL, EASUser: a.EASUser, EASVersion: a.EASVersion, Access: a.Access}
 	if a.OAuth.ID != "" {
@@ -79,6 +84,12 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
+	if input.Account.ID == "" {
+		input.Account.ID = "mb_" + strings.ToLower(rand.Text())
+	}
+	if input.Account.Notifications == nil {
+		input.Account.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX"}}
+	}
 	account, err := input.Account.Account()
 	if err != nil {
 		problem(w, 400, err.Error())
@@ -100,6 +111,9 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	current := old.Account
 	next := &input.Account
+	if next.Notifications == nil {
+		next.Notifications = current.Notifications
+	}
 	if next.ID != current.ID || next.Provider != current.Provider || next.Address != current.Address ||
 		next.User != current.User || next.IMAP != current.IMAP {
 		problem(w, 400, "Mailbox identity is fixed. Add another mailbox to use a different account or IMAP host.")
@@ -161,14 +175,39 @@ func (s *Server) checkMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.imap.Check(r.Context(), rec.Account); err != nil {
-		if errors.Is(err, mail.ErrOAuthRequired) {
-			problem(w, 409, "Authorize this mailbox with its provider first.")
-		} else {
-			problem(w, 502, "IMAP connection failed. Check the host and mailbox credential.")
-		}
+		imapError(w, err)
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
+	rec, err := s.check(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mailboxError(w, err)
+		return
+	}
+	folders, err := s.imap.Folders(r.Context(), rec.Account)
+	if err != nil {
+		imapError(w, err)
+		return
+	}
+	names := []string{}
+	for _, folder := range folders {
+		if folder.Selectable() {
+			names = append(names, mail.Folder(folder.Name))
+		}
+	}
+	slices.Sort(names)
+	jsonReply(w, 200, map[string]any{"folders": slices.Compact(names)})
+}
+
+func imapError(w http.ResponseWriter, err error) {
+	if errors.Is(err, mail.ErrOAuthRequired) {
+		problem(w, 409, "Authorize this mailbox with its provider first.")
+		return
+	}
+	problem(w, 502, "IMAP connection failed. Check the host and mailbox credential.")
 }
 
 func mailboxError(w http.ResponseWriter, err error) {

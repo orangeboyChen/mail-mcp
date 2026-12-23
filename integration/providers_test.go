@@ -119,7 +119,7 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	adapter.Tokens = auth
 	qq.Provider = mail.ProviderQQ
 	accounts := []mail.Account{qq}
-	inboundAccounts := []func(){func() { inbound(t, qqUser, "INBOX", "new-qq", "QQ mail") }}
+	inboundAccounts := []func(string){func(suffix string) { inbound(t, qqUser, "INBOX", "new-qq"+suffix, "QQ mail") }}
 	for _, provider := range []string{mail.ProviderGmail, mail.ProviderOutlook} {
 		username := provider + "@example.invalid"
 		clientID := "client-" + provider
@@ -137,7 +137,7 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 		})
 		g.Expect(err).NotTo(HaveOccurred())
 		accounts = append(accounts, account)
-		inboundAccounts = append(inboundAccounts, func() { inbound(t, user, "INBOX", "new-"+provider, provider+" mail") })
+		inboundAccounts = append(inboundAccounts, func(suffix string) { inbound(t, user, "INBOX", "new-"+provider+suffix, provider+" mail") })
 		// Read-only connectivity uses XOAUTH2 once the token is persisted.
 		g.Expect(adapter.Check(ctx, account)).To(Succeed())
 	}
@@ -156,12 +156,43 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	}
 	g.Expect(string(reply["result"])).NotTo(ContainSubstring("client-gmail"))
 	g.Expect(string(reply["result"])).NotTo(ContainSubstring("client-outlook"))
+	inbound(t, qqUser, "中文", "routed", "Routed mail")
+	seen := inbound(t, qqUser, "INBOX", "already-read", "Already read")
+	g.Expect(adapter.Flag(ctx, qq, mail.Location{Account: qq.ID, Folder: "INBOX",
+		Epoch: seen.UIDValidity, UID: uint32(seen.UID)}, string(imap.FlagSeen), true)).To(Succeed())
+	for _, add := range inboundAccounts {
+		add("-history")
+	}
+	_, hidden, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
+	hidden.ID = "private"
+	hidden.Access = map[string]mail.Permissions{"someone-else": {}}
+	svc.Accounts = append(svc.Accounts, hidden)
+
+	search := func(args map[string]any) string {
+		reply := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
+			"name": "search_all_messages", "arguments": args, "_meta": meta}, true)
+		g.Expect(reply["result"]).NotTo(BeNil(), string(reply["error"]))
+		return string(reply["result"])
+	}
+	input := map[string]any{"search": map[string]bool{"unread": true}}
+	found := search(input)
+	for _, subject := range []string{"QQ mail", "gmail mail", "outlook mail"} {
+		g.Expect(found).To(ContainSubstring(subject))
+	}
+	g.Expect(found).NotTo(ContainSubstring("Routed mail"))
+	g.Expect(found).NotTo(ContainSubstring("Already read"))
+	g.Expect(found).NotTo(ContainSubstring("private"))
+	input["all_folders"] = true
+	g.Expect(search(input)).To(ContainSubstring("Routed mail"))
+	delete(input, "all_folders")
+	input["folder"] = "no-such-folder"
+	g.Expect(search(input)).To(ContainSubstring("could not search this folder"))
 	sub := map[string]any{"name": events.Name, "delivery": map[string]string{"mode": "webhook", "url": hook.URL,
 		"secret": "whsec_" + base64.StdEncoding.EncodeToString(fake.initial)}, "_meta": meta}
 	got := rpc(t, gw.Client(), gw.URL+"/mcp", "events/subscribe", sub, true)
 	g.Expect(got["result"]).NotTo(BeNil(), string(got["error"]))
 	for i, account := range accounts {
-		inboundAccounts[i]()
+		inboundAccounts[i]("-arrival")
 		w, ok, err := db.Lease(ctx, postgres.Target{Account: account.ID, Folder: "INBOX"}, "fixture", time.Minute)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(ok).To(BeTrue())

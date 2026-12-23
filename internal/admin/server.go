@@ -25,6 +25,7 @@ var assets embed.FS
 
 type mailboxCheck interface {
 	Check(context.Context, mail.Account) error
+	Folders(context.Context, mail.Account) ([]mail.FolderInfo, error)
 	CheckOAuth(context.Context, mail.Account, mail.AccessToken) error
 }
 
@@ -77,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/logout", s.logout)
 	mux.HandleFunc("GET /admin/api/mailboxes", s.signedIn(s.listMailboxes))
 	mux.HandleFunc("POST /admin/api/mailboxes", s.signedIn(s.createMailbox))
+	mux.HandleFunc("GET /admin/api/mailboxes/{id}/folders", s.signedIn(s.listFolders))
 	mux.HandleFunc("PUT /admin/api/mailboxes/{id}", s.signedIn(s.updateMailbox))
 	mux.HandleFunc("DELETE /admin/api/mailboxes/{id}", s.signedIn(s.deleteMailbox))
 	mux.HandleFunc("POST /admin/api/mailboxes/{id}/check", s.signedIn(s.checkMailbox))

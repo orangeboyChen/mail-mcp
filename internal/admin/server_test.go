@@ -33,7 +33,14 @@ import (
 
 const testOrigin = "https://admin.mail.example.invalid"
 
-type checkStub struct{ err error }
+type checkStub struct {
+	err     error
+	folders []mail.FolderInfo
+}
+
+func (s *checkStub) Folders(context.Context, mail.Account) ([]mail.FolderInfo, error) {
+	return s.folders, s.err
+}
 
 func (s *checkStub) Check(context.Context, mail.Account) error { return s.err }
 func (s *checkStub) CheckOAuth(_ context.Context, _ mail.Account, t mail.AccessToken) error {
@@ -468,4 +475,51 @@ func TestAdminRejectsBadChangesAndShowsAssets(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	_, err = bad.Get(t.Context(), store.Pool, created.ID, true)
 	g.Expect(err).To(MatchError(postgres.ErrMailboxStorage))
+}
+
+func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
+	g := NewWithT(t)
+	s, _, check := adminFixture(t)
+	b := testSession(t, s)
+	input := mailboxInput{Enabled: true, Account: config.AccountInput{
+		Provider: "qq", Address: "mock@example.invalid", AuthorizationCode: "fixture",
+		Access: map[string]mail.Permissions{"local:admin": {}},
+	}}
+	create := func() mailboxView {
+		return parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", input, 201))
+	}
+	a := create()
+	g.Expect(a.ID).To(MatchRegexp("^mb_[a-z2-7]+$"))
+	g.Expect(create().ID).NotTo(Equal(a.ID))
+	g.Expect(a.DisplayName).To(Equal(a.Address))
+	g.Expect(a.Notifications).To(Equal(&mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX"}}))
+	path := "/admin/api/mailboxes/" + a.ID
+	check.folders = []mail.FolderInfo{{Name: "中文"}, {Name: "Inbox"}, {Name: "INBOX"}, {Name: "Parent", Attributes: []string{"\\NOSELECT"}},
+		{Name: "Missing", Attributes: []string{"\\NonExistent"}}, {Name: "invalid\n"}}
+	list := parse[map[string][]string](t, b.send("GET", path+"/folders", nil, 200))
+	g.Expect(list["folders"]).To(Equal([]string{"INBOX", "中文"}))
+	check.err = mail.ErrOAuthRequired
+	b.send("GET", path+"/folders", nil, 409)
+	check.err = mail.ErrUnavailable
+	b.send("GET", path+"/folders", nil, 502)
+	b.send("GET", "/admin/api/mailboxes/missing/folders", nil, 404)
+
+	next := input.Account
+	next.ID, next.User, next.IMAP, next.SMTP, next.SMTPTLS = a.ID, a.User, a.IMAP, a.SMTP, a.SMTPTLS
+	next.DisplayName = "  我的邮箱  "
+	next.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"中文", "inbox", "INBOX"}}
+	update := func(code int) *httptest.ResponseRecorder {
+		return b.send("PUT", path, mailboxInput{Account: next, Version: a.Version, Enabled: true}, code)
+	}
+	written := parse[mailboxView](t, update(200))
+	g.Expect(written.ID).To(Equal(a.ID))
+	g.Expect(written.DisplayName).To(Equal("我的邮箱"))
+	g.Expect(written.Notifications.Folders).To(Equal([]string{"INBOX", "中文"}))
+	next.DisplayName = "bad\nname"
+	update(400)
+	next.DisplayName = "My mail"
+	next.Notifications.Folders = nil
+	update(400)
+	next.Notifications.Folders = []string{"\n"}
+	update(400)
 }

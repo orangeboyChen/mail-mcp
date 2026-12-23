@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
@@ -35,6 +37,8 @@ type Config struct {
 }
 
 type AccountInput struct {
+	DisplayName       string                        `json:"display_name"`
+	Notifications     *domain.NotificationPolicy    `json:"notifications"`
 	EventSource       string                        `json:"event_source"`
 	Provider          string                        `json:"provider"`
 	SMTPTLS           string                        `json:"smtp_tls"`
@@ -248,6 +252,26 @@ func (a AccountInput) Account() (domain.Account, error) {
 			return domain.Account{}, errors.New("invalid account principal")
 		}
 	}
+	a.DisplayName = strings.TrimSpace(a.DisplayName)
+	if !utf8.ValidString(a.DisplayName) || utf8.RuneCountInString(a.DisplayName) > 80 ||
+		strings.ContainsFunc(a.DisplayName, unicode.IsControl) {
+		return domain.Account{}, errors.New("display name must contain at most 80 printable characters")
+	}
+	if p := a.Notifications; p != nil {
+		if len(p.Folders) > 32 || (p.Enabled && len(p.Folders) == 0) {
+			return domain.Account{}, errors.New("select between 1 and 32 folders to enable notifications")
+		}
+		policy := domain.NotificationPolicy{Enabled: p.Enabled, Folders: make([]string, 0, len(p.Folders))}
+		for _, folder := range p.Folders {
+			if !domain.ValidFolder(folder) {
+				return domain.Account{}, errors.New("invalid notification folder")
+			}
+			policy.Folders = append(policy.Folders, domain.Folder(folder))
+		}
+		slices.Sort(policy.Folders)
+		policy.Folders = slices.Compact(policy.Folders)
+		a.Notifications = &policy
+	}
 	if a.User == "" {
 		a.User = a.Address
 	}
@@ -273,7 +297,7 @@ func (a AccountInput) Account() (domain.Account, error) {
 		}
 	}
 	return domain.Account{Provider: a.Provider, EventSource: a.EventSource, SMTPTLS: a.SMTPTLS, OAuth: a.OAuth, ID: a.ID,
-		Address: a.Address, User: a.User, Password: a.AuthorizationCode, IMAP: a.IMAP, SMTP: a.SMTP, Drafts: a.Drafts, Trash: a.Trash,
+		DisplayName: a.DisplayName, Notifications: a.Notifications, Address: a.Address, User: a.User, Password: a.AuthorizationCode, IMAP: a.IMAP, SMTP: a.SMTP, Drafts: a.Drafts, Trash: a.Trash,
 		Access: a.Access, EASURL: a.EASURL, EASUser: a.EASUser, EASPassword: a.EASPassword, EASVersion: a.EASVersion}, nil
 }
 

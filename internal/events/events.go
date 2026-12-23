@@ -25,7 +25,7 @@ import (
 
 const Name = "email.received"
 
-var definition = json.RawMessage(`{"events":[{"name":"email.received","description":"A new incoming email was received. Call read_message with message_id to retrieve its contents.","delivery":["webhook"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"account":{"type":"string","description":"Configured account ID; omit for all authorized accounts"},"folder":{"type":"string","description":"Incoming IMAP folder; defaults to INBOX"},"sender":{"type":"string","description":"Case-insensitive sender address substring"},"subject":{"type":"string","description":"Case-insensitive subject substring"}}},"payloadSchema":{"type":"object","additionalProperties":false,"required":["message_id","account_id","folder","received_at"],"properties":{"message_id":{"type":"string"},"account_id":{"type":"string"},"folder":{"type":"string"},"received_at":{"type":"string","format":"date-time"}}}}]}`)
+var definition = json.RawMessage(`{"events":[{"name":"email.received","description":"A new incoming email was received. Call read_message with message_id to retrieve its contents.","delivery":["webhook"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"account":{"type":"string","description":"Configured account ID; omit for all authorized accounts"},"folder":{"type":"string","description":"Incoming IMAP folder; omit to use the administrator-selected folders (Inbox by default)"},"sender":{"type":"string","description":"Case-insensitive sender address substring"},"subject":{"type":"string","description":"Case-insensitive subject substring"}}},"payloadSchema":{"type":"object","additionalProperties":false,"required":["message_id","account_id","folder","received_at"],"properties":{"message_id":{"type":"string"},"account_id":{"type":"string"},"folder":{"type":"string"},"received_at":{"type":"string","format":"date-time"}}}}]}`)
 
 type Service struct {
 	Store                                   *postgres.Store
@@ -122,7 +122,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 	if err != nil {
 		return nil, rpcError(-32603, "Mailbox configuration storage unavailable")
 	}
-	if !available(id, all) {
+	if id.Grant == "" || (method != "events/unsubscribe" && !available(id, all)) {
 		return nil, rpcError(-32601, "Mail events are unavailable for this principal")
 	}
 	if method == "events/list" {
@@ -141,10 +141,12 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		(!unsubscribe && p.Delivery.Mode != "webhook") || (unsubscribe && p.Delivery.Mode != "" && p.Delivery.Mode != "webhook") {
 		return nil, rpcError(-32602, "Invalid event subscription parameters")
 	}
-	p.Arguments.Folder = mail.Folder(p.Arguments.Folder)
+	if p.Arguments.Folder != "" {
+		p.Arguments.Folder = mail.Folder(p.Arguments.Folder)
+	}
 	p.Arguments.Sender = strings.ToLower(strings.TrimSpace(p.Arguments.Sender))
 	p.Arguments.Subject = strings.ToLower(strings.TrimSpace(p.Arguments.Subject))
-	if !mail.ValidFolder(p.Arguments.Folder) || len(p.Arguments.Sender) > 256 || len(p.Arguments.Subject) > 256 {
+	if (p.Arguments.Folder != "" && !mail.ValidFolder(p.Arguments.Folder)) || len(p.Arguments.Sender) > 256 || len(p.Arguments.Subject) > 256 {
 		return nil, rpcError(-32602, "Invalid event filters")
 	}
 	target, err := webhook.URL(p.Delivery.URL)
@@ -251,6 +253,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 			}
 		}
 		var targets []postgres.Baseline
+		scoped := false
 		for _, a := range accounts {
 			a, ok, err := s.account(ctx, tx, id.Principal, a.ID)
 			if err != nil {
@@ -260,19 +263,39 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 				problem = rpcError(-32602, "Account is unavailable")
 				return nil
 			}
-			t := postgres.Target{Account: a.ID, Folder: p.Arguments.Folder}
-			if existing[t] {
-				continue
+			folders := a.NotificationFolders(p.Arguments.Folder)
+			scoped = scoped || len(folders) > 0
+			start := len(targets)
+			for _, folder := range folders {
+				t := postgres.Target{Account: a.ID, Folder: folder}
+				if existing[t] {
+					continue
+				}
+				baseline, err := s.baseline(ctx, tx, a, t)
+				if errors.Is(err, errBaseline) {
+					problem = rpcError(-32603, "Could not establish the mailbox UID baseline")
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				targets = append(targets, baseline)
 			}
-			if err = s.Store.LockTarget(ctx, tx, t); err != nil {
-				return err
+			if s.Directory != nil && len(targets) > start {
+				record, err := s.Directory.LockEnabled(ctx, tx, a.ID)
+				if err != nil {
+					return err
+				}
+				_, allowed := record.Account.Access[id.Principal]
+				if !allowed || !slices.Equal(folders, record.Account.NotificationFolders(p.Arguments.Folder)) {
+					problem = rpcError(-32602, "Mailbox notifications changed; retry the subscription")
+					return nil
+				}
 			}
-			snap, err := s.IMAP.Snapshot(ctx, a, t.Folder)
-			if err != nil {
-				problem = rpcError(-32603, "Could not establish the mailbox UID baseline")
-				return nil
-			}
-			targets = append(targets, postgres.Baseline{Target: t, Epoch: snap.Epoch, First: snap.Next})
+		}
+		if !scoped && (old.ID == "" || reset) {
+			problem = rpcError(-32602, "No authorized mailbox has notifications enabled for this folder")
+			return nil
 		}
 		expires = time.Now().UTC().Add(ttl)
 		sub.Expires = expires
@@ -318,11 +341,11 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		_, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
+		a, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
 		if err != nil {
 			return err
 		}
-		if !active || !authorized || time.Now().After(d.Expires) || time.Since(d.Created) > 24*time.Hour {
+		if !active || !authorized || len(a.NotificationFolders(d.Folder)) == 0 || time.Now().After(d.Expires) || time.Since(d.Created) > 24*time.Hour {
 			s.Dropped.Add(1)
 			return s.Store.Finish(ctx, tx, d, 0)
 		}

@@ -106,10 +106,10 @@ func (s *Store) Enqueue(ctx context.Context, tx pgx.Tx, sub, account, event stri
 
 type Delivery struct {
 	Subscription
-	EventID, Account string
-	Body             []byte
-	Created          time.Time
-	Attempts         int
+	EventID, Account, Folder string
+	Body                     []byte
+	Created                  time.Time
+	Attempts                 int
 }
 
 func (s *Store) Deliver(ctx context.Context, fn func(pgx.Tx, Delivery) error) (bool, error) {
@@ -126,8 +126,8 @@ func (s *Store) Deliver(ctx context.Context, fn func(pgx.Tx, Delivery) error) (b
 			return err
 		}
 		d := Delivery{Subscription: sub}
-		err = tx.QueryRow(ctx, `SELECT event_id,account,body,created,attempts FROM mail_mcp_outbox WHERE sub_id=$1 AND next_attempt<=clock_timestamp()
-		ORDER BY next_attempt,event_id LIMIT 1`, sub.ID).Scan(&d.EventID, &d.Account, &d.Body, &d.Created, &d.Attempts)
+		err = tx.QueryRow(ctx, `SELECT event_id,account,COALESCE(convert_from(body, 'UTF8')::jsonb #>> '{data,folder}', ''),body,created,attempts FROM mail_mcp_outbox WHERE sub_id=$1 AND next_attempt<=clock_timestamp()
+		ORDER BY next_attempt,event_id LIMIT 1`, sub.ID).Scan(&d.EventID, &d.Account, &d.Folder, &d.Body, &d.Created, &d.Attempts)
 		if err != nil {
 			return err
 		}
@@ -180,4 +180,27 @@ func (s *Store) ExistingTargets(ctx context.Context, tx pgx.Tx, id string) (map[
 
 func (s *Store) ActiveTx(ctx context.Context, tx pgx.Tx, id gateway.Identity) (bool, error) {
 	return s.active(ctx, tx, id)
+}
+
+type TargetSubscription struct {
+	ID, Principal, Folder string
+}
+
+func (s *Store) MissingTargets(ctx context.Context, account string, folders []string) ([]TargetSubscription, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT s.id,s.principal,f.folder
+		FROM mail_mcp_subscriptions s
+		CROSS JOIN unnest($2::text[]) f(folder)
+		WHERE s.expires>clock_timestamp()
+		  AND COALESCE(s.filters->>'account',$1)=$1 AND COALESCE(s.filters->>'folder',f.folder)=f.folder
+		  AND NOT EXISTS (
+		    SELECT 1 FROM mail_mcp_targets t WHERE t.sub_id=s.id AND t.account=$1 AND t.folder=f.folder
+		  )`, account, folders)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TargetSubscription, error) {
+		var sub TargetSubscription
+		err := row.Scan(&sub.ID, &sub.Principal, &sub.Folder)
+		return sub, err
+	})
 }

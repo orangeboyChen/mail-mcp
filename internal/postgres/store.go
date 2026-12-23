@@ -163,9 +163,13 @@ func (s *Store) PutSubscription(ctx context.Context, tx pgx.Tx, sub Subscription
 	if err != nil {
 		return err
 	}
+	return s.AddTargets(ctx, tx, sub.ID, targets)
+}
+
+func (s *Store) AddTargets(ctx context.Context, tx pgx.Tx, id string, targets []Baseline) error {
 	for _, t := range targets {
-		if _, err = tx.Exec(ctx, `INSERT INTO mail_mcp_targets(sub_id,account,folder,epoch,first_uid)
-		 VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, sub.ID, t.Account, t.Folder, t.Epoch, t.First); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO mail_mcp_targets(sub_id,account,folder,epoch,first_uid)
+		 VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, id, t.Account, t.Folder, t.Epoch, t.First); err != nil {
 			return err
 		}
 	}

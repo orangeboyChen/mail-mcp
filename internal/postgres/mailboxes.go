@@ -170,7 +170,11 @@ func (d *Directory) Update(ctx context.Context, a mail.Account, version int64, e
 				principals = append(principals, name)
 			}
 		}
-		return detachMailbox(ctx, tx, a.ID, principals)
+		var folders []string
+		if a.Notifications != nil {
+			folders = append([]string{}, a.NotificationFolders("")...)
+		}
+		return detachMailbox(ctx, tx, a.ID, principals, folders)
 	})
 	return
 }
@@ -184,7 +188,7 @@ func (d *Directory) Delete(ctx context.Context, id string, version int64) error 
 		if tag.RowsAffected() == 0 {
 			return ErrMailboxConflict
 		}
-		if err := detachMailbox(ctx, tx, id, []string{}); err != nil {
+		if err := detachMailbox(ctx, tx, id, []string{}, nil); err != nil {
 			return err
 		}
 		for _, query := range []string{
@@ -200,11 +204,17 @@ func (d *Directory) Delete(ctx context.Context, id string, version int64) error 
 	})
 }
 
-func detachMailbox(ctx context.Context, tx pgx.Tx, id string, principals []string) error {
-	// A refreshed subscription takes a fresh UID baseline for restored access.
-	for _, table := range []string{"mail_mcp_outbox", "mail_mcp_targets"} {
-		if _, err := tx.Exec(ctx, "DELETE FROM "+table+` t USING mail_mcp_subscriptions s
-			WHERE t.account=$1 AND t.sub_id=s.id AND NOT (s.principal=ANY($2::text[]))`, id, principals); err != nil {
+func detachMailbox(ctx context.Context, tx pgx.Tx, id string, principals, folders []string) error {
+	for _, query := range []string{
+		`DELETE FROM mail_mcp_outbox t USING mail_mcp_subscriptions s
+			WHERE t.account=$1 AND t.sub_id=s.id AND
+			(NOT (s.principal=ANY($2::text[])) OR
+			($3::text[] IS NOT NULL AND NOT ((convert_from(t.body,'UTF8')::jsonb #>> '{data,folder}')=ANY($3))))`,
+		`DELETE FROM mail_mcp_targets t USING mail_mcp_subscriptions s
+			WHERE t.account=$1 AND t.sub_id=s.id AND
+			(NOT (s.principal=ANY($2::text[])) OR ($3::text[] IS NOT NULL AND NOT (t.folder=ANY($3))))`,
+	} {
+		if _, err := tx.Exec(ctx, query, id, principals, folders); err != nil {
 			return err
 		}
 	}
@@ -222,4 +232,8 @@ func (d *Directory) write(ctx context.Context, run func(pgx.Tx) error) error {
 		return err
 	}
 	return ErrMailboxStorage
+}
+
+func (d *Directory) LockEnabled(ctx context.Context, tx pgx.Tx, id string) (MailboxRecord, error) {
+	return d.scan(tx.QueryRow(ctx, "SELECT "+mailboxColumns+" FROM mail_mcp_mailboxes WHERE id=$1 AND NOT deleted AND enabled FOR SHARE", id))
 }

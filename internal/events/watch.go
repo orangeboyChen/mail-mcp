@@ -86,12 +86,32 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, w postgres.Watch, last
 	if err != nil {
 		return err
 	}
-	for _, sub := range subs {
-		_, ok, err := s.account(ctx, tx, sub.Principal, w.Account)
+	if len(subs) == 0 {
+		return nil
+	}
+	accounts := s.Accounts
+	if s.Directory != nil {
+		rec, err := s.Directory.LockEnabled(ctx, tx, w.Account)
+		if errors.Is(err, postgres.ErrMailboxMissing) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if !ok {
+		accounts = []mail.Account{rec.Account}
+	}
+	var account mail.Account
+	for _, a := range accounts {
+		if a.ID == w.Account {
+			account = a
+			break
+		}
+	}
+	if account.ID == "" || len(account.NotificationFolders(w.Folder)) == 0 {
+		return nil
+	}
+	for _, sub := range subs {
+		if _, ok := account.Access[sub.Principal]; !ok {
 			continue
 		}
 		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity)
@@ -161,6 +181,9 @@ type worker struct {
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.runQueue(ctx) })
+	if s.Directory != nil {
+		wg.Go(func() { s.runScopeSync(ctx) })
+	}
 	defer wg.Wait()
 	workers := map[postgres.Target]worker{}
 	defer func() {
@@ -179,7 +202,7 @@ func (s *Service) Run(ctx context.Context) {
 		active := map[postgres.Target]mail.Account{}
 		for _, t := range targets {
 			a, ok, err := s.account(ctx, s.Store.Pool, t.Principal, t.Account)
-			if err != nil || !ok {
+			if err != nil || !ok || len(a.NotificationFolders(t.Folder)) == 0 {
 				continue
 			}
 			ok, err = s.Store.Active(ctx, t.Identity)

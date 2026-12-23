@@ -112,6 +112,7 @@ func Server(s *app.Service) *mcp.Server {
 		func(ctx context.Context, in searchInput) (listOutput, error) {
 			return list(ctx, in.listInput, in.Search)
 		})
+	tool(server, "search_all_messages", "Search email across every authorized mailbox in one call. Use search.unread to find new unread mail, or search.since for arrivals by date. Defaults to Inbox for each account. Set all_folders to include other selectable folders. Results identify the account, folder and message ID. Follow next_folder_page with after, or follow next_message_cursor with search_messages for a specific folder.", true, false, true, s.SearchAll)
 	read := func(ctx context.Context, id string, part int) (mail.Content, error) {
 		a, loc, err := s.Location(ctx, id)
 		if err != nil {

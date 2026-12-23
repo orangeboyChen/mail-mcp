@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,6 +52,37 @@ type Account struct {
 	ID, Address, User, Password, IMAP, SMTP, Drafts, Trash string
 	EASURL, EASUser, EASPassword, EASVersion               string
 	Access                                                 map[string]Permissions
+	DisplayName                                            string
+	Notifications                                          *NotificationPolicy
+}
+
+func (a Account) Name() string {
+	if a.DisplayName != "" {
+		return a.DisplayName
+	}
+	return a.Address
+}
+
+type NotificationPolicy struct {
+	Enabled bool     `json:"enabled"`
+	Folders []string `json:"folders"`
+}
+
+func (a Account) NotificationFolders(filter string) []string {
+	p := a.Notifications
+	if p == nil {
+		return []string{Folder(filter)}
+	}
+	if !p.Enabled {
+		return nil
+	}
+	if filter == "" {
+		return p.Folders
+	}
+	if slices.Contains(p.Folders, filter) {
+		return []string{filter}
+	}
+	return nil
 }
 
 type Permissions struct {
@@ -96,6 +128,12 @@ func Folder(s string) string {
 type FolderInfo struct {
 	Name       string   `json:"name"`
 	Attributes []string `json:"attributes"`
+}
+
+func (f FolderInfo) Selectable() bool {
+	return ValidFolder(f.Name) && !slices.ContainsFunc(f.Attributes, func(attr string) bool {
+		return strings.EqualFold(attr, "\\Noselect") || strings.EqualFold(attr, "\\NonExistent")
+	})
 }
 
 type Message struct {
