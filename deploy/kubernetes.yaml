@@ -1,0 +1,95 @@
+# Provision shared PostgreSQL and both Secrets before applying. Replace images
+# with your pinned Mail MCP and identity-enabled MCP Auth Sidecar image digests.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mail-mcp
+spec:
+  selector:
+    app: mail-mcp
+  ports:
+    - name: gateway
+      port: 8080
+      targetPort: gateway
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mail-mcp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mail-mcp
+  template:
+    metadata:
+      labels:
+        app: mail-mcp
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: your-registry.example/mcp-auth-sidecar:identity
+          ports:
+            - name: gateway
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: mail-mcp-gateway
+          env:
+            - name: UPSTREAM_URL
+              value: http://127.0.0.1:8081/mcp
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: ENABLE_DCR
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: gateway
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: gateway
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+        - name: mail-mcp
+          image: your-registry.example/mail-mcp:review
+          envFrom:
+            - secretRef:
+                name: mail-mcp-backend
+          env:
+            - name: MAIL_MCP_EVENTS
+              value: "true"
+            - name: MAIL_MCP_ACCOUNTS_FILE
+              value: /run/mail-mcp/accounts.json
+          volumeMounts:
+            - name: accounts
+              mountPath: /run/mail-mcp
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: [/mail-mcp, -probe, readyz]
+          livenessProbe:
+            exec:
+              command: [/mail-mcp, -probe, healthz]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: accounts
+          secret:
+            secretName: mail-mcp-accounts
+            defaultMode: 0440

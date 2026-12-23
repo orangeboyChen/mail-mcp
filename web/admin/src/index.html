@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Mailboxes · Mail MCP</title>
+  <link rel="stylesheet" href="/admin/styles.css">
+  <script type="module" src="/admin/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/admin/"><span class="brand-mark" aria-hidden="true"></span>Mail MCP</a>
+      <div id="session-actions" class="session-actions" hidden>
+        <button class="text-button" id="add-key" type="button">Add backup Passkey</button>
+        <button class="top-button" id="sign-out" type="button">Sign out</button>
+      </div>
+    </div>
+  </header>
+  <main id="app" class="shell">
+    <p class="notice" role="status">Loading mailboxes…</p>
+  </main>
+  <div id="announcement" class="visually-hidden" aria-live="polite"></div>
+  <dialog id="confirmation">
+    <form method="dialog">
+      <h2>Delete mailbox?</h2>
+      <p id="delete-description"></p>
+      <div class="button-row">
+        <button class="secondary" value="cancel" autofocus>Cancel</button>
+        <button class="danger" value="delete">Delete mailbox</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
