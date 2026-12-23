@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"gorm.io/gen/field"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -39,39 +41,40 @@ func NewDirectory(store *Store, key []byte) (*Directory, error) {
 	return &Directory{store: store, seal: seal}, nil
 }
 
-func (d *Directory) scan(row pgx.Row) (MailboxRecord, error) {
-	var rec MailboxRecord
-	var id string
-	var sealed []byte
-	err := row.Scan(&id, &sealed, &rec.Enabled, &rec.Version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return rec, ErrMailboxMissing
-	}
-	if err != nil {
-		return rec, ErrMailboxStorage
-	}
-	body, err := decrypt(d.seal, "mailbox:"+id, sealed)
+func (d *Directory) unpack(row mailboxRow) (MailboxRecord, error) {
+	rec := MailboxRecord{Enabled: row.Enabled, Version: row.Version}
+	body, err := decrypt(d.seal, "mailbox:"+row.ID, row.Encrypted)
 	if err != nil || json.Unmarshal(body, &rec.Account) != nil {
 		return rec, ErrMailboxStorage
 	}
 	return rec, nil
 }
 
-const mailboxColumns = "id,encrypted,enabled,version"
+func mailboxQuery(db *gorm.DB, onlyEnabled bool) *gorm.DB {
+	db = db.Model(&mailboxRow{}).Where(Eq("deleted", false))
+	if onlyEnabled {
+		db = db.Where(Eq("enabled", true))
+	}
+	return db
+}
 
-func (d *Directory) List(ctx context.Context, q Query, onlyEnabled bool) ([]MailboxRecord, error) {
-	rows, err := q.Query(ctx, "SELECT "+mailboxColumns+" FROM mail_mcp_mailboxes WHERE NOT deleted AND (enabled OR NOT $1) ORDER BY id", onlyEnabled)
-	if err != nil {
+func (d *Directory) List(ctx context.Context, q *gorm.DB, onlyEnabled bool) ([]MailboxRecord, error) {
+	var rows []mailboxRow
+	if err := mailboxQuery(q.WithContext(ctx), onlyEnabled).Order(Order("id", false)).Find(&rows).Error; err != nil {
 		return nil, ErrMailboxStorage
 	}
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MailboxRecord, error) { return d.scan(row) })
-	if err != nil {
-		return nil, ErrMailboxStorage
+	records := make([]MailboxRecord, 0, len(rows))
+	for _, row := range rows {
+		record, err := d.unpack(row)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
 	}
 	return records, nil
 }
 
-func (d *Directory) Active(ctx context.Context, q Query) ([]mail.Account, error) {
+func (d *Directory) Active(ctx context.Context, q *gorm.DB) ([]mail.Account, error) {
 	records, err := d.List(ctx, q, true)
 	if err != nil {
 		return nil, err
@@ -83,8 +86,16 @@ func (d *Directory) Active(ctx context.Context, q Query) ([]mail.Account, error)
 	return accounts, nil
 }
 
-func (d *Directory) Get(ctx context.Context, q Query, id string, onlyEnabled bool) (MailboxRecord, error) {
-	return d.scan(q.QueryRow(ctx, "SELECT "+mailboxColumns+" FROM mail_mcp_mailboxes WHERE id=$1 AND NOT deleted AND (enabled OR NOT $2)", id, onlyEnabled))
+func (d *Directory) Get(ctx context.Context, q *gorm.DB, id string, onlyEnabled bool) (MailboxRecord, error) {
+	var row mailboxRow
+	err := mailboxQuery(q.WithContext(ctx), onlyEnabled).Where(Eq("id", id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return MailboxRecord{}, ErrMailboxMissing
+	}
+	if err != nil {
+		return MailboxRecord{}, ErrMailboxStorage
+	}
+	return d.unpack(row)
 }
 
 func (d *Directory) pack(a mail.Account) ([]byte, error) {
@@ -100,13 +111,13 @@ func (d *Directory) pack(a mail.Account) ([]byte, error) {
 }
 
 func (d *Directory) Import(ctx context.Context, accounts []mail.Account) error {
-	return d.write(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "INSERT INTO mail_mcp_mailbox_import DEFAULT VALUES ON CONFLICT DO NOTHING")
-		if err != nil || tag.RowsAffected() == 0 {
-			return err
+	return d.write(ctx, func(tx *gorm.DB) error {
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&mailboxImport{Singleton: true})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
 		}
 		for _, a := range accounts {
-			if _, err = d.insert(ctx, tx, a, true); err != nil {
+			if _, err := d.insert(tx, a, true); err != nil {
 				return err
 			}
 		}
@@ -114,9 +125,9 @@ func (d *Directory) Import(ctx context.Context, accounts []mail.Account) error {
 	})
 }
 
-func (d *Directory) insert(ctx context.Context, tx pgx.Tx, a mail.Account, enabled bool) (MailboxRecord, error) {
-	var count int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM mail_mcp_mailboxes WHERE NOT deleted").Scan(&count); err != nil {
+func (d *Directory) insert(tx *gorm.DB, a mail.Account, enabled bool) (MailboxRecord, error) {
+	var count int64
+	if err := mailboxQuery(tx, false).Count(&count).Error; err != nil {
 		return MailboxRecord{}, err
 	}
 	if count >= 32 {
@@ -126,24 +137,28 @@ func (d *Directory) insert(ctx context.Context, tx pgx.Tx, a mail.Account, enabl
 	if err != nil {
 		return MailboxRecord{}, err
 	}
-	created, err := d.scan(tx.QueryRow(ctx, "INSERT INTO mail_mcp_mailboxes(id,encrypted,enabled) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING "+mailboxColumns, a.ID, sealed, enabled))
-	if errors.Is(err, ErrMailboxMissing) {
-		err = ErrMailboxConflict
+	row := mailboxRow{ID: a.ID, Encrypted: sealed, Enabled: enabled, Version: 1}
+	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if result.Error != nil {
+		return MailboxRecord{}, result.Error
 	}
-	return created, err
+	if result.RowsAffected == 0 {
+		return MailboxRecord{}, ErrMailboxConflict
+	}
+	return d.unpack(row)
 }
 
 func (d *Directory) Create(ctx context.Context, a mail.Account, enabled bool) (rec MailboxRecord, err error) {
-	err = d.write(ctx, func(tx pgx.Tx) error {
+	err = d.write(ctx, func(tx *gorm.DB) error {
 		var err error
-		rec, err = d.insert(ctx, tx, a, enabled)
+		rec, err = d.insert(tx, a, enabled)
 		return err
 	})
 	return
 }
 
 func (d *Directory) Update(ctx context.Context, a mail.Account, version int64, enabled bool) (rec MailboxRecord, err error) {
-	err = d.write(ctx, func(tx pgx.Tx) error {
+	err = d.write(ctx, func(tx *gorm.DB) error {
 		before, err := d.Get(ctx, tx, a.ID, false)
 		if err != nil {
 			return err
@@ -155,12 +170,14 @@ func (d *Directory) Update(ctx context.Context, a mail.Account, version int64, e
 		if err != nil {
 			return err
 		}
-		rec, err = d.scan(tx.QueryRow(ctx, "UPDATE mail_mcp_mailboxes SET encrypted=$2,enabled=$3,version=version+1 WHERE id=$1 RETURNING "+mailboxColumns, a.ID, sealed, enabled))
+		rec = MailboxRecord{Account: a, Enabled: enabled, Version: version + 1}
+		err = tx.Model(&mailboxRow{}).Where(Eq("id", a.ID)).
+			Updates(map[string]any{"encrypted": sealed, "enabled": enabled, "version": rec.Version}).Error
 		if err != nil {
 			return err
 		}
 		if before.Account.OAuth != a.OAuth {
-			if _, err = tx.Exec(ctx, "DELETE FROM mail_mcp_provider_tokens WHERE mailbox_id=$1", a.ID); err != nil {
+			if err := tx.Where(Eq("mailbox_id", a.ID)).Delete(&providerToken{}).Error; err != nil {
 				return err
 			}
 		}
@@ -174,29 +191,30 @@ func (d *Directory) Update(ctx context.Context, a mail.Account, version int64, e
 		if a.Notifications != nil {
 			folders = append([]string{}, a.NotificationFolders("")...)
 		}
-		return detachMailbox(ctx, tx, a.ID, principals, folders)
+		return detachMailbox(tx, a.ID, principals, folders)
 	})
 	return
 }
 
 func (d *Directory) Delete(ctx context.Context, id string, version int64) error {
-	return d.write(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE mail_mcp_mailboxes SET encrypted=''::bytea,enabled=false,deleted=true,version=version+1 WHERE id=$1 AND version=$2 AND NOT deleted", id, version)
-		if err != nil {
-			return err
+	return d.write(ctx, func(tx *gorm.DB) error {
+		result := mailboxQuery(tx, false).Where(Eq("id", id), Eq("version", version)).
+			Updates(map[string]any{"encrypted": []byte{}, "enabled": false, "deleted": true, "version": version + 1})
+		if result.Error != nil {
+			return result.Error
 		}
-		if tag.RowsAffected() == 0 {
+		if result.RowsAffected == 0 {
 			return ErrMailboxConflict
 		}
-		if err := detachMailbox(ctx, tx, id, []string{}, nil); err != nil {
+		if err := detachMailbox(tx, id, nil, nil); err != nil {
 			return err
 		}
-		for _, query := range []string{
-			"DELETE FROM mail_mcp_provider_tokens WHERE mailbox_id=$1",
-			"DELETE FROM mail_mcp_confirmations WHERE account=$1",
-			"DELETE FROM mail_mcp_suppressions WHERE account=$1",
-		} {
-			if _, err := tx.Exec(ctx, query, id); err != nil {
+		for _, model := range []any{&providerToken{}, &confirmationRow{}, &suppressionRow{}} {
+			column := "account"
+			if _, ok := model.(*providerToken); ok {
+				column = "mailbox_id"
+			}
+			if err := tx.Where(Eq(column, id)).Delete(model).Error; err != nil {
 				return err
 			}
 		}
@@ -204,26 +222,36 @@ func (d *Directory) Delete(ctx context.Context, id string, version int64) error 
 	})
 }
 
-func detachMailbox(ctx context.Context, tx pgx.Tx, id string, principals, folders []string) error {
-	for _, query := range []string{
-		`DELETE FROM mail_mcp_outbox t USING mail_mcp_subscriptions s
-			WHERE t.account=$1 AND t.sub_id=s.id AND
-			(NOT (s.principal=ANY($2::text[])) OR
-			($3::text[] IS NOT NULL AND NOT ((convert_from(t.body,'UTF8')::jsonb #>> '{data,folder}')=ANY($3))))`,
-		`DELETE FROM mail_mcp_targets t USING mail_mcp_subscriptions s
-			WHERE t.account=$1 AND t.sub_id=s.id AND
-			(NOT (s.principal=ANY($2::text[])) OR ($3::text[] IS NOT NULL AND NOT (t.folder=ANY($3))))`,
-	} {
-		if _, err := tx.Exec(ctx, query, id, principals, folders); err != nil {
+func detachMailbox(tx *gorm.DB, id string, principals, folders []string) error {
+	allowed := tx.Model(&Subscription{}).Where(Eq("principal", principals)).Select("id")
+	unauthorized := field.Not(field.ContainsSubQuery([]field.Expr{field.NewString("", "sub_id")}, allowed))
+	for _, model := range []any{&outboxRow{}, &targetRow{}} {
+		db := tx.Where(Eq("account", id))
+		if len(principals) == 0 {
+			if err := db.Delete(model).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		if err := db.Session(&gorm.Session{}).Where(unauthorized).Delete(model).Error; err != nil {
 			return err
 		}
+		if folders != nil {
+			if len(folders) > 0 {
+				db = db.Not(Eq("folder", folders))
+			}
+			if err := db.Delete(model).Error; err != nil {
+				return err
+			}
+		}
 	}
+
 	return nil
 }
 
-func (d *Directory) write(ctx context.Context, run func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, d.store.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(4227149982)"); err != nil {
+func (d *Directory) write(ctx context.Context, run func(*gorm.DB) error) error {
+	err := d.store.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := Lock(tx, "mailbox-directory"); err != nil {
 			return err
 		}
 		return run(tx)
@@ -234,6 +262,6 @@ func (d *Directory) write(ctx context.Context, run func(pgx.Tx) error) error {
 	return ErrMailboxStorage
 }
 
-func (d *Directory) LockEnabled(ctx context.Context, tx pgx.Tx, id string) (MailboxRecord, error) {
-	return d.scan(tx.QueryRow(ctx, "SELECT "+mailboxColumns+" FROM mail_mcp_mailboxes WHERE id=$1 AND NOT deleted AND enabled FOR SHARE", id))
+func (d *Directory) LockEnabled(ctx context.Context, tx *gorm.DB, id string) (MailboxRecord, error) {
+	return d.Get(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), id, true)
 }

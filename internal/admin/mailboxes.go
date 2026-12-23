@@ -62,7 +62,7 @@ func (s *Server) view(r *http.Request, rec postgres.MailboxRecord) (mailboxView,
 }
 
 func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request) {
-	records, err := s.directory.List(r.Context(), s.pool, false)
+	records, err := s.directory.List(r.Context(), s.db, false)
 	if err != nil {
 		mailboxError(w, err)
 		return

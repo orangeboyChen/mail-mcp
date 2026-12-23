@@ -49,6 +49,22 @@ jobs:
           go vet ./...
           go build ./...
           python3 -B -m unittest discover -s scripts -p 'test_release_version.py'
+      - name: Check that database statements use GORM
+        run: |
+          if [[ -n "$(git ls-files -- '*.sql')" ]]; then
+            echo "SQL files must be replaced with GORM migrations."
+            exit 1
+          fi
+          if git grep -niE '\b(SELECT[[:space:]].+[[:space:]]FROM|INSERT[[:space:]]+INTO|UPDATE[[:space:]]+[^[:space:]]+[[:space:]]+SET|DELETE[[:space:]]+FROM|(CREATE|DROP|ALTER)[[:space:]]+(TABLE|SCHEMA|VIEW))\b|\.(Raw|Exec|QueryRow)\(' -- '*.go' '*.patch'; then
+            echo "Use GORM models and typed clauses instead of hand-written SQL."
+            exit 1
+          fi
+      - name: Ensure PostgreSQL client utilities are available
+        run: |
+          if ! command -v createdb || ! command -v dropdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
       - name: Run race-enabled tests with PostgreSQL
         run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Enforce 90 percent statement coverage

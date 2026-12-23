@@ -5,7 +5,8 @@ import (
 	"crypto/cipher"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrProviderStore = errors.New("mailbox OAuth storage unavailable")
@@ -27,30 +28,31 @@ func NewProviderVault(store *Store, key []byte) (*ProviderVault, error) {
 	return &ProviderVault{store: store, seal: seal}, nil
 }
 
-// Update serializes a mailbox grant across replicas, including when the
-// provider invalidates the previous refresh token as part of rotation.
+// Update serializes refresh token rotation across replicas.
 func (v *ProviderVault) Update(ctx context.Context, mailbox, key string, apply func([]byte) ([]byte, error)) error {
 	var operationError error
-	err := pgx.BeginFunc(ctx, v.store.Pool, func(tx pgx.Tx) error {
+	err := v.store.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if v.Managed {
-			var id string
-			if err := tx.QueryRow(ctx, "SELECT id FROM mail_mcp_mailboxes WHERE id=$1 AND NOT deleted FOR SHARE", mailbox).Scan(&id); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,89))", key); err != nil {
-			return err
-		}
-		var sealed, plain []byte
-		var savedMailbox string
-		err := tx.QueryRow(ctx, "SELECT credential,mailbox_id FROM mail_mcp_provider_tokens WHERE account_key=$1", key).Scan(&sealed, &savedMailbox)
-		switch {
-		case err == nil:
-			plain, err = decrypt(v.seal, key, sealed)
+			var row mailboxRow
+			err := tx.Select("id").Where(Eq("id", mailbox), Eq("deleted", false)).
+				Clauses(clause.Locking{Strength: "SHARE"}).Take(&row).Error
 			if err != nil {
 				return err
 			}
-		case !errors.Is(err, pgx.ErrNoRows):
+		}
+		if err := Lock(tx, lockBucket("provider", key)); err != nil {
+			return err
+		}
+		var row providerToken
+		var plain []byte
+		err := tx.Where(Eq("account_key", key)).Take(&row).Error
+		switch {
+		case err == nil:
+			plain, err = decrypt(v.seal, key, row.Credential)
+			if err != nil {
+				return err
+			}
+		case !errors.Is(err, gorm.ErrRecordNotFound):
 			return err
 		}
 		next, err := apply(plain)
@@ -59,19 +61,18 @@ func (v *ProviderVault) Update(ctx context.Context, mailbox, key string, apply f
 			return err
 		}
 		if next == nil {
-			if savedMailbox == "" && sealed != nil {
-				_, err = tx.Exec(ctx, "UPDATE mail_mcp_provider_tokens SET mailbox_id=$2 WHERE account_key=$1", key, mailbox)
-				return err
+			if row.MailboxID == "" && row.Credential != nil {
+				return tx.Model(&row).Update("mailbox_id", mailbox).Error
 			}
 			return nil
 		}
-		sealed, err = encrypt(v.seal, key, next)
+		sealed, err := encrypt(v.seal, key, next)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO mail_mcp_provider_tokens (account_key,credential,mailbox_id) VALUES($1,$2,$3)
-		 ON CONFLICT(account_key) DO UPDATE SET credential=excluded.credential,mailbox_id=excluded.mailbox_id`, key, sealed, mailbox)
-		return err
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "account_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"credential", "mailbox_id"})}).
+			Create(&providerToken{AccountKey: key, Credential: sealed, MailboxID: mailbox}).Error
 	})
 	if operationError != nil {
 		return operationError
@@ -83,8 +84,7 @@ func (v *ProviderVault) Update(ctx context.Context, mailbox, key string, apply f
 }
 
 func (v *ProviderVault) Linked(ctx context.Context, key string) (bool, error) {
-	var found bool
-	err := v.store.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mail_mcp_provider_tokens WHERE account_key=$1)", key).Scan(&found)
+	found, err := Exists(v.store.DB.WithContext(ctx).Where(Eq("account_key", key)), &providerToken{})
 	if err != nil {
 		return false, ErrProviderStore
 	}

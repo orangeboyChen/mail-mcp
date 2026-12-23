@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
+	"gorm.io/gorm"
 )
 
 const Name = "email.received"
@@ -74,12 +74,12 @@ func rpcError(code int, msg string) *RPCError { return &RPCError{Code: code, Mes
 
 func (s *Service) accounts(ctx context.Context) ([]mail.Account, error) {
 	if s.Directory != nil {
-		return s.Directory.Active(ctx, s.Store.Pool)
+		return s.Directory.Active(ctx, s.Store.DB)
 	}
 	return s.Accounts, nil
 }
 
-func (s *Service) account(ctx context.Context, q postgres.Query, principal, id string) (mail.Account, bool, error) {
+func (s *Service) account(ctx context.Context, q *gorm.DB, principal, id string) (mail.Account, bool, error) {
 	accounts := s.Accounts
 	if s.Directory != nil {
 		record, err := s.Directory.Get(ctx, q, id, true)
@@ -183,7 +183,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 	defer cancel()
 	var problem *RPCError
 	var expires time.Time
-	err = s.Store.SubscriptionTx(ctx, subID, func(tx pgx.Tx) error {
+	err = s.Store.SubscriptionTx(ctx, subID, func(tx *gorm.DB) error {
 		active, err := s.Store.ActiveTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -202,13 +202,13 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		now := time.Now().UTC()
 		reset := old.ID != "" && !old.Expires.After(now)
 		if old.ID != "" && !reset && old.Grant != id.Grant {
-			active, err := s.Store.ActiveTx(ctx, tx, old.Identity)
+			active, err := s.Store.ActiveTx(ctx, tx, old.Identity())
 			if err != nil {
 				return err
 			}
 			reset = !active
 		}
-		sub := postgres.Subscription{ID: subID, Identity: id, URL: target, Filters: filters}
+		sub := postgres.Subscription{ID: subID, Principal: id.Principal, Grant: id.Grant, URL: target, Filters: filters}
 		if old.ID != "" && !reset {
 			sub.Previous, sub.Rotation = old.Previous, old.Rotation
 			key, err := s.Store.Decrypt(old.ID, old.Secret)
@@ -346,8 +346,8 @@ func (s *Service) post(ctx context.Context, phase string, sub postgres.Subscript
 }
 
 func (s *Service) Deliver(ctx context.Context) (bool, error) {
-	return s.Store.Deliver(ctx, func(tx pgx.Tx, d postgres.Delivery) error {
-		active, err := s.Store.ActiveTx(ctx, tx, d.Identity)
+	return s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
+		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
 		if err != nil {
 			return err
 		}

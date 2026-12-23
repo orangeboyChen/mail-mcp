@@ -4,6 +4,8 @@ Mail MCP exposes multiple configured mailboxes from one endpoint as typed MCP to
 
 ## Connect mailboxes
 
+Copy [.env.example](.env.example) to `.env` and fill in the settings for your deployment. From the repository root, use `set -a`, `. ./.env`, then `set +a` to export the file for the Go binary. Docker Compose loads `.env` for interpolation.
+
 Configure any mix of provider accounts in one instance. Each account has a stable ID and its own principal permissions. Use `search_all_messages` to search your authorized accounts together. Call `list_accounts` for account IDs when you need a tool scoped to one mailbox.
 
 | Provider | IMAP | SMTP | Mailbox credentials |
@@ -58,7 +60,7 @@ The mock suite covers QQ Mail, Gmail, and Outlook.com together under one event s
 
 ## Local development
 
-Use Go from `go.mod` and a temporary PostgreSQL database. For example:
+Use Go from `go.mod`, PostgreSQL client tools (`createdb` and `dropdb`), and a temporary PostgreSQL database. The test connection needs permission to create disposable databases. For example:
 
 ```sh
 docker run --rm -d --name mail-mcp-test -p 127.0.0.1:55432:5432 \

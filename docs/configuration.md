@@ -1,5 +1,7 @@
 # Configuration
 
+Use the root [.env.example](../.env.example) as the starting point for process and Compose configuration.
+
 | Environment variable | Default and behavior |
 | --- | --- |
 | `MAIL_MCP_ACCOUNTS_FILE` or `MAIL_MCP_ACCOUNTS` | One required. Path to the mounted JSON Secret or the account JSON array itself. |
