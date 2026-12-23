@@ -35,7 +35,14 @@ func (a *Adapter) Open(ctx context.Context, account mail.Account, folder string)
 	closeClient := func() { stop(); conn.close(); <-a.watchers }
 	timeout := time.AfterFunc(a.Timeout, func() { _ = c.Close() })
 	defer timeout.Stop()
-	if !c.Caps().Has(imap.CapIdle) {
+	// Some servers publish a smaller capability set in the greeting or
+	// tagged authentication response. Query the authenticated server directly.
+	caps, err := c.Capability().Wait()
+	if err != nil {
+		closeClient()
+		return nil, mail.ErrUnavailable
+	}
+	if !caps.Has(imap.CapIdle) {
 		closeClient()
 		return nil, ErrNoIdle
 	}

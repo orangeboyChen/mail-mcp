@@ -27,6 +27,7 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
 	"github.com/orangeboyChen/mail-mcp/internal/gateway"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
@@ -522,4 +523,73 @@ func TestManagedVaultRejectsGrantsForDeletedMailbox(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(linked).To(BeFalse())
 	g.Expect(v.Update(ctx, account.ID, "existing", func([]byte) ([]byte, error) { return []byte("stale exchange"), nil })).To(MatchError(postgres.ErrProviderStore))
+}
+
+func TestIdleQueriesCapabilitiesAfterLogin(t *testing.T) {
+	g := NewWithT(t)
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := tlsServer.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(tlsServer.Certificate())
+	tlsServer.Close()
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	g.Expect(err).NotTo(HaveOccurred())
+	defer listener.Close()
+	started := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		in := bufio.NewReader(conn)
+		write := func(s string) { _, _ = io.WriteString(conn, s+"\r\n") }
+		write("* OK [CAPABILITY IMAP4rev1] ready")
+		for {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				return
+			}
+			parts := strings.Fields(line)
+			if len(parts) < 2 {
+				return
+			}
+			tag, cmd := parts[0], parts[1]
+			switch cmd {
+			case "LOGIN":
+				// This provider does not show IDLE in its tagged login response.
+				write(tag + " OK [CAPABILITY IMAP4rev1] authenticated")
+			case "CAPABILITY":
+				write("* CAPABILITY IMAP4rev1 IDLE")
+				write(tag + " OK capabilities sent")
+			case "EXAMINE":
+				write("* 0 EXISTS")
+				write("* OK [UIDVALIDITY 50] mailbox epoch")
+				write("* OK [UIDNEXT 1] next UID")
+				write(tag + " OK [READ-ONLY] inbox selected")
+			case "IDLE":
+				started <- struct{}{}
+				write("+ idling")
+				write("* 1 EXISTS")
+				line, err = in.ReadString('\n')
+				if err != nil || line != "DONE\r\n" {
+					return
+				}
+				write(tag + " OK idle ended")
+			default:
+				return
+			}
+		}
+	}()
+	a := imapmail.New(time.Second, 3*time.Second, 1<<20, 64<<10, 1, 1)
+	a.TLS = &tls.Config{RootCAs: roots}
+	account := mail.Account{ID: "fixture", IMAP: listener.Addr().String(), User: "fixture", Password: "synthetic"}
+	l, err := a.Open(t.Context(), account, "INBOX")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer l.Close()
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	g.Expect(l.Wait(ctx)).To(Succeed())
+	g.Expect(started).To(Receive())
 }
