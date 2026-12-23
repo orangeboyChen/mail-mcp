@@ -1,0 +1,95 @@
+# Provision shared PostgreSQL and both Secrets before applying. Replace images
+# with your pinned QQ Mail and identity-enabled MCP Auth Sidecar image digests.
+apiVersion: v1
+kind: Service
+metadata:
+  name: qqmail-mcp
+spec:
+  selector:
+    app: qqmail-mcp
+  ports:
+    - name: gateway
+      port: 8080
+      targetPort: gateway
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qqmail-mcp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: qqmail-mcp
+  template:
+    metadata:
+      labels:
+        app: qqmail-mcp
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: your-registry.example/mcp-auth-sidecar:identity
+          ports:
+            - name: gateway
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: qqmail-gateway
+          env:
+            - name: UPSTREAM_URL
+              value: http://127.0.0.1:8081/mcp
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: ENABLE_DCR
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: gateway
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: gateway
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+        - name: qqmail
+          image: your-registry.example/qqmail-mcp:review
+          envFrom:
+            - secretRef:
+                name: qqmail-backend
+          env:
+            - name: QQMAIL_EVENTS
+              value: "true"
+            - name: QQMAIL_ACCOUNTS_FILE
+              value: /run/qqmail/accounts.json
+          volumeMounts:
+            - name: accounts
+              mountPath: /run/qqmail
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: [/qqmail-mcp, -probe, readyz]
+          livenessProbe:
+            exec:
+              command: [/qqmail-mcp, -probe, healthz]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: accounts
+          secret:
+            secretName: qqmail-accounts
+            defaultMode: 0440

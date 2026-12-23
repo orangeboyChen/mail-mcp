@@ -1,0 +1,17 @@
+[
+  {
+    "id": "personal",
+    "address": "account@example.invalid",
+    "authorization_code": "replace-with-the-application-authorization-code",
+    "imap": "imap.qq.com:993",
+    "smtp": "smtp.qq.com:465",
+    "drafts": "Drafts",
+    "trash": "Deleted Messages",
+    "access": {
+      "local:admin": {
+        "organize": false,
+        "send": false
+      }
+    }
+  }
+]

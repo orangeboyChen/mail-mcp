@@ -1,0 +1,45 @@
+services:
+  gateway:
+    image: ${MCP_AUTH_SIDECAR_IMAGE:?Set MCP_AUTH_SIDECAR_IMAGE to an image with the identity contract}
+    environment:
+      DATABASE_URL: ${QQMAIL_DATABASE_URL:?Set a PostgreSQL URL reachable by both containers}
+      ISSUER_URL: ${QQMAIL_OAUTH_ISSUER:?Set the public HTTPS OAuth issuer}
+      RESOURCE_URL: ${QQMAIL_OAUTH_RESOURCE:?Set the public HTTPS /mcp URL}
+      ADMIN_USERNAME: ${MCP_ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD_HASH: ${MCP_ADMIN_PASSWORD_HASH:?Set a bcrypt password hash}
+      UPSTREAM_URL: http://127.0.0.1:8081/mcp
+      LISTEN_ADDR: ":8080"
+      ENABLE_DCR: "true"
+      QQMAIL_GATEWAY_KEY: ${QQMAIL_GATEWAY_KEY:?Set a shared gateway secret}
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  qqmail:
+    build:
+      context: ..
+    network_mode: service:gateway
+    environment:
+      QQMAIL_ACCOUNTS_FILE: /run/secrets/qqmail_accounts
+      QQMAIL_DATABASE_URL: ${QQMAIL_DATABASE_URL:?Set a PostgreSQL URL reachable by both containers}
+      QQMAIL_GATEWAY_KEY: ${QQMAIL_GATEWAY_KEY:?Set a shared gateway secret}
+      QQMAIL_OAUTH_ISSUER: ${QQMAIL_OAUTH_ISSUER:?Set the public HTTPS OAuth issuer}
+      QQMAIL_OAUTH_RESOURCE: ${QQMAIL_OAUTH_RESOURCE:?Set the public HTTPS /mcp URL}
+      QQMAIL_EVENT_KEY: ${QQMAIL_EVENT_KEY:?Set a base64-encoded 32-byte encryption key}
+      QQMAIL_EVENTS: "true"
+      QQMAIL_EVENT_SOURCE: ${QQMAIL_EVENT_SOURCE:-auto}
+      QQMAIL_POLLING_FALLBACK: ${QQMAIL_POLLING_FALLBACK:-false}
+      MCP_EVENTS_ALLOWED_CIDRS: ${MCP_EVENTS_ALLOWED_CIDRS:-}
+    secrets: [qqmail_accounts]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, /qqmail-mcp, -probe, readyz]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+secrets:
+  qqmail_accounts:
+    file: ${QQMAIL_ACCOUNTS_SECRET_FILE:?Set the path to the accounts JSON file}

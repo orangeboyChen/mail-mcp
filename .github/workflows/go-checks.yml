@@ -1,0 +1,46 @@
+name: Source and integration checks
+on: workflow_call
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: synthetic
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s
+          --health-timeout 5s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgres://postgres:synthetic@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check formatting, dependencies, generated mocks and build
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          go generate ./...
+          go mod tidy
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          go mod verify
+          go vet ./...
+          go build ./...
+          python3 -B -m unittest discover -s scripts -p 'test_release_version.py'
+      - name: Run race-enabled tests with PostgreSQL
+        run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Enforce 90 percent statement coverage
+        run: ./scripts/check-coverage.sh coverage.out | tee -a "$GITHUB_STEP_SUMMARY"

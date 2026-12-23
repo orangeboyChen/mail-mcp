@@ -1,0 +1,30 @@
+# Configuration
+
+| Environment variable | Default and behavior |
+| --- | --- |
+| `QQMAIL_ACCOUNTS_FILE` or `QQMAIL_ACCOUNTS` | One required. Path to the mounted JSON Secret or the account JSON array itself. |
+| `QQMAIL_LISTEN` | `127.0.0.1:8081`. A non-loopback listener requires a direct bearer token. A trusted gateway requires loopback. |
+| `QQMAIL_DIRECT_PRINCIPAL` | `direct`. Name this principal in each account access map for local use. |
+| `QQMAIL_BEARER_TOKEN` | Optional secret of at least 32 bytes for trusted direct clients. Rotation invalidates subscriptions bound to the previous credential. |
+| `QQMAIL_GATEWAY_KEY` | Shared secret of at least 32 bytes used only across the same-host gateway connection. |
+| `QQMAIL_OAUTH_ISSUER`, `QQMAIL_OAUTH_RESOURCE` | HTTPS issuer and exact MCP resource accepted from the sidecar's grant view. Required with the gateway key. |
+| `QQMAIL_DATABASE_URL` | PostgreSQL URL used for all backend durable state. Required with OAuth gateway, events, organize, or send. Use TLS and certificate verification across networks. |
+| `QQMAIL_EVENT_KEY` | Required for events. Base64 encoding of a random 32-byte database encryption key. Keep it stable across replicas. |
+| `QQMAIL_EVENTS` | `false`. Requires durable state and authenticated access. |
+| `QQMAIL_EVENT_SOURCE` | `auto`, `imap-idle`, or `eas`. Auto tries IDLE and can switch to configured EAS after unsupported IDLE or repeated errors. |
+| `QQMAIL_POLLING_FALLBACK` | `false`. Explicitly permits a watcher to use indexed IMAP polling after push setup fails. Logs identify polling. |
+| `QQMAIL_POLL_INTERVAL` | `1m`, range 10 seconds to 1 hour. |
+| `QQMAIL_TIMEOUT` | `15s`, range 1 second to 2 minutes. Mail operation timeout and EAS network overhead. Callback attempts are capped at 10 seconds. |
+| `QQMAIL_HEARTBEAT` | `4m`, range 10 seconds to 20 minutes. IDLE renews after a heartbeat and EAS can negotiate this value. |
+| `QQMAIL_CONNECTIONS` | `8`, range 1–64. Concurrent TLS mail connections per operation adapter, separate from long-lived watchers. |
+| `QQMAIL_WATCHERS` | `8`, range 1–64 per replica. Watchers hold an expiring database lease per account/folder. |
+| `QQMAIL_DB_CONNECTIONS` | `12`, range 1–100. Events require at least four connections. Use the same configuration across replicas. |
+| `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for intentionally trusted egress routes. In a transparent proxy with Fake-IP DNS, use `198.18.0.0/15`. Every resolved address must pass the same policy. |
+| `QQMAIL_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
+| `QQMAIL_METRICS` | `false`. Enables Prometheus exposition on the backend's `/metrics` with events enabled. Keep it on the private listener. |
+
+Each account has `id`, `address`, optional `user` (defaults to the address), `authorization_code`, and an `access` map keyed by principal. The map values can enable `organize` and `send`. Set `drafts` and `trash` to the exact IMAP folder names. Optional `imap` and `smtp` override the default QQ TLS endpoints. Reconfigure server-side to add or revoke account access, and roll all replicas together so they use the same authorization rules.
+
+EAS is opt-in at the account level. Set `eas_url` to the verified HTTPS endpoint, `eas_user` and `eas_password` to separately authorized credentials, and, optionally, `eas_version` to a mutually supported version. The adapter uses HTTPS Basic authentication, OPTIONS, FolderSync, read-only Sync, and Ping. It does not perform provisioning, device administration, or mail mutations through EAS. A provider requiring provisioning or another authentication method needs a compatible gateway or a verified adapter extension. EAS folder changes trigger rediscovery. Custom folder mapping supports a unique matching mail-folder display name. Use `INBOX` for localized Inbox names.
+
+The message download ceiling is 8 MiB of raw MIME with a 2 MiB decoded part ceiling. The webhook ceiling is 256 KiB for the exact signed request body. Watcher state, subscriptions, and queue metadata reside in PostgreSQL. Mail content stays on the provider.

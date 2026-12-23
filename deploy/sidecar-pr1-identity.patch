@@ -1,0 +1,97 @@
+diff --git a/server.go b/server.go
+index 7af0913..e70180f 100644
+--- a/server.go
++++ b/server.go
+@@ -14,20 +14,26 @@ import (
+ 	"net/http"
+ 	"net/http/httputil"
+ 	"net/url"
++	"os"
+ 	"strings"
+ 	"time"
+ )
+ 
++type backendIdentity struct{ principal, grant, key string }
++type backendIdentityKey struct{}
++
+ type server struct {
+-	cfg      config
+-	db       *store
+-	metadata *metadataClient
+-	proxy    *httputil.ReverseProxy
+-	oidcHTTP *http.Client
++	cfg         config
++	db          *store
++	metadata    *metadataClient
++	proxy       *httputil.ReverseProxy
++	upstreamKey string
++	oidcHTTP    *http.Client
+ }
+ 
+ func newServer(cfg config, db *store) *server {
+-	return &server{cfg: cfg, db: db, proxy: newProxy(cfg.upstream),
++	key := os.Getenv("QQMAIL_GATEWAY_KEY")
++	return &server{cfg: cfg, db: db, proxy: newProxy(cfg.upstream), upstreamKey: key,
+ 		metadata: newMetadataClient(cfg.trusted, net.DefaultResolver), oidcHTTP: newOIDCClient()}
+ }
+ 
+@@ -238,14 +244,23 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	token := bearer(r)
+ 	authorized := false
+-	if token != "" && len(s.cfg.staticDigest) > 0 && subtle.ConstantTimeCompare(digestBytes(token), s.cfg.staticDigest) == 1 {
++	if s.upstreamKey == "" && token != "" && len(s.cfg.staticDigest) > 0 && subtle.ConstantTimeCompare(digestBytes(token), s.cfg.staticDigest) == 1 {
+ 		if !s.databaseReady(w, r) {
+ 			return
+ 		}
+ 		authorized = true
+ 	} else if opaqueValue.MatchString(token) {
+ 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+-		authorized, err = s.db.validAccess(ctx, token, s.cfg.issuer, s.cfg.resource)
++		if s.upstreamKey == "" {
++			authorized, err = s.db.validAccess(ctx, token, s.cfg.issuer, s.cfg.resource)
++		} else {
++			var id backendIdentity
++			id, authorized, err = s.db.accessIdentity(ctx, token, s.cfg.issuer, s.cfg.resource)
++			if authorized {
++				id.key = s.upstreamKey
++				r = r.WithContext(context.WithValue(r.Context(), backendIdentityKey{}, id))
++			}
++		}
+ 		cancel()
+ 		if err != nil {
+ 			http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+@@ -311,6 +326,11 @@ func newProxy(upstream *url.URL) *httputil.ReverseProxy {
+ 					}
+ 				}
+ 			}
++			if id, ok := p.In.Context().Value(backendIdentityKey{}).(backendIdentity); ok {
++				p.Out.Header.Set("X-Qqmail-Gateway", id.key)
++				p.Out.Header.Set("X-Qqmail-Principal", id.principal)
++				p.Out.Header.Set("X-Qqmail-Grant", id.grant)
++			}
+ 		},
+ 		ModifyResponse: func(r *http.Response) error {
+ 			if r.StatusCode == http.StatusSwitchingProtocols || (r.StatusCode >= 300 && r.StatusCode < 400 && r.Header.Get("Location") != "") {
+diff --git a/store.go b/store.go
+index 52353ab..47473ba 100644
+--- a/store.go
++++ b/store.go
+@@ -262,6 +262,17 @@ func (db *store) validAccess(ctx context.Context, token, issuer, resource string
+ 	return valid, err
+ }
+ 
++func (db *store) accessIdentity(ctx context.Context, token, issuer, resource string) (backendIdentity, bool, error) {
++	var id backendIdentity
++	err := db.pool.QueryRow(ctx, `SELECT f.subject, f.id FROM access_tokens a JOIN token_families f ON a.family=f.id
++		WHERE a.token_hash=$1 AND f.issuer=$2 AND f.resource=$3 AND NOT f.revoked
++		AND a.expires_at>now() AND f.expires_at>now()`, digest(token), issuer, resource).Scan(&id.principal, &id.grant)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return id, false, nil
++	}
++	return id, err == nil, err
++}
++
+ func (db *store) allow(ctx context.Context, bucket string, perMinute int) (bool, error) {
+ 	var marker int
+ 	err := db.pool.QueryRow(ctx, `INSERT INTO rate_limits (bucket,window_start,attempts)
