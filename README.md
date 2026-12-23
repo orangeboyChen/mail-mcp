@@ -14,16 +14,17 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 | Gmail and Google Workspace | `imap.gmail.com:993` | `smtp.gmail.com:465`, implicit TLS | Google OAuth, or an app password where the account policy permits one. |
 | Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
 
-1. Copy [deploy/accounts.example.json](deploy/accounts.example.json) into a private Secret and keep only the entries you intend to configure. Give each account a stable ID, specify the principal, and start with send and organize disabled. Use `list_folders` to discover exact localized folder names.
-2. For Gmail or Outlook.com OAuth, authorize each configured mailbox with the operator CLI. The server uses the same encrypted PostgreSQL credential across replicas. [Mailbox authorization](docs/mailbox-oauth.md)
-3. Set `MAIL_MCP_ACCOUNTS_FILE` and run `go run ./cmd/mail-mcp`. The default endpoint is `http://127.0.0.1:8081/mcp`. A local listener without a bearer or gateway uses the `direct` principal. Use `-stdio` for local tools.
-4. Deploy [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) for remote clients. ChatGPT authorizes one MCP connection through the sidecar. Mail provider grants are managed through the operator CLI. [Deployment guide](docs/deployment.md)
+1. Start Mail MCP with the Passkey console enabled and issue a one-time setup token. Register your administrator Passkey on the management origin. [Administration setup](docs/administration.md)
+2. Open **Add mailbox** and enter the provider, email address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. The console stores the credentials encrypted in PostgreSQL. [Mailbox authorization](docs/mailbox-oauth.md)
+3. Connect through the [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) for ChatGPT. With Compose or Kubernetes, the gateway prints the generated `admin` login password once on first startup. Grant `local:admin` access to mailboxes that this login should use. Direct HTTP clients must authenticate with `MAIL_MCP_BEARER_TOKEN`, including on loopback. [Deployment guide](docs/deployment.md)
+
+For a console-free or `-stdio` setup, see the optional [preconfigured mailbox list](docs/configuration.md).
 
 [Configuration reference](docs/configuration.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
 
 ## Administration
 
-The optional web console manages mailbox settings, provider OAuth, permissions, connectivity, and notification folders from one page. It generates a stable ID when you add a mailbox and lets you edit the display name. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
+The web console manages mailbox settings, provider OAuth, permissions, connectivity, and notification folders from one page. It generates a stable ID when you add a mailbox and lets you edit the display name. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
 
 ## Mail tools
 

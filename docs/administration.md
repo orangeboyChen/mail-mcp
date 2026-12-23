@@ -2,7 +2,7 @@
 
 ## Start the console
 
-Set the same PostgreSQL connection for the MCP server, its event workers, and the console. Generate a separate 32-byte encryption key with `openssl rand -base64 32` and set `MAIL_MCP_PROVIDER_KEY` on every replica. Keep the key in a Secret. The console imports the configured mailbox list into PostgreSQL once when managed mode is first enabled. You may begin with an empty list. In managed mode, the database is the source of mailbox configuration across replicas.
+Set the same PostgreSQL connection for the MCP server, its event workers, and the console. Generate a separate 32-byte encryption key with `openssl rand -base64 32` and set `MAIL_MCP_PROVIDER_KEY` on every replica. Keep the key in a Secret. The console starts with an empty mailbox list by default. Add addresses and provider credentials under **Add mailbox**. PostgreSQL stores the encrypted configuration for every replica.
 
 For a local instance:
 
@@ -33,5 +33,5 @@ Use **Add mailbox** to enter the provider, address, optional display name, and M
 
 The admin endpoint uses a separate listener from the MCP gateway. Keep it on a trusted network and terminate TLS at the configured management origin. Preserve the admin host header and omit callback query strings from reverse proxy logs. Keep `/mcp` and its OAuth discovery paths on the sidecar's public route.
 
-- **Compose.** Add [compose.admin.yaml](../deploy/compose.admin.yaml) to the existing Compose command. It publishes the admin listener on host loopback port 8082. Forward the management HTTPS hostname to that host port and set its exact origin. Run `docker compose -f deploy/compose.yaml -f deploy/compose.admin.yaml exec mail /mail-mcp -admin-setup` to issue the first token.
-- **Kubernetes.** Set `MAIL_MCP_ADMIN_ORIGIN` and the provider key in the backend Secret. For loopback administration, use `http://localhost:8082` and `kubectl port-forward deploy/mail-mcp 8082:8082`. For a separate HTTPS route, set `MAIL_MCP_ADMIN_LISTEN=0.0.0.0:8082` and route a private Service to that port, leaving the MCP Service on the gateway port. Run `kubectl exec deploy/mail-mcp -c mail-mcp -- /mail-mcp -admin-setup` to issue the first token.
+- **Compose.** The [default Compose file](../deploy/compose.yaml) publishes the console on host loopback port 8082. Route the management HTTPS hostname to that port and set `MAIL_MCP_ADMIN_ORIGIN` to the exact HTTPS origin. Run `docker compose -f deploy/compose.yaml exec mail /mail-mcp -admin-setup` to issue the first Passkey setup token.
+- **Kubernetes.** Set the provider key in the backend Secret. The example binds the console to loopback and uses `http://localhost:8082` as its origin. Run `kubectl port-forward deploy/mail-mcp 8082:8082` to access it and `kubectl exec deploy/mail-mcp -c mail-mcp -- /mail-mcp -admin-setup` to issue the first token. For a private HTTPS route, update the console origin and set `MAIL_MCP_ADMIN_LISTEN=0.0.0.0:8082`. Route a private Service to the admin port and keep the MCP Service on the gateway port.

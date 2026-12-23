@@ -1,3 +1,24 @@
+diff --git a/config.go b/config.go
+index c3e4b66..2edef07 100644
+--- a/config.go
++++ b/config.go
+@@ -53,8 +53,14 @@ func loadConfig(get func(string) string) (config, error) {
+ 	if cfg.upstream, err = serviceURL(value("UPSTREAM_URL", "http://127.0.0.1:3000/mcp"), false); err != nil {
+ 		return cfg, errors.New("UPSTREAM_URL must be a canonical HTTP or HTTPS URL")
+ 	}
+-	if cost, err := bcrypt.Cost(cfg.password); err != nil || cost < 12 || cost > 16 || !bcryptHash.Match(cfg.password) {
+-		return cfg, errors.New("ADMIN_PASSWORD_HASH must be a bcrypt hash with cost 12 through 16")
++	generatePassword, err := strconv.ParseBool(value("ADMIN_GENERATE_PASSWORD", "false"))
++	if err != nil {
++		return cfg, errors.New("ADMIN_GENERATE_PASSWORD must be a boolean")
++	}
++	if len(cfg.password) != 0 || !generatePassword {
++		if cost, err := bcrypt.Cost(cfg.password); err != nil || cost < 12 || cost > 16 || !bcryptHash.Match(cfg.password) {
++			return cfg, errors.New("ADMIN_PASSWORD_HASH must be a bcrypt hash with cost 12 through 16")
++		}
+ 	}
+ 	if len(cfg.username) > 128 || strings.ContainsFunc(cfg.username, unicode.IsControl) {
+ 		return cfg, errors.New("ADMIN_USERNAME is invalid")
 diff --git a/go.mod b/go.mod
 index e9e4b14..d21e92e 100644
 --- a/go.mod
@@ -43,6 +64,30 @@ index eaf4cdd..b9caa8c 100644
 +gorm.io/driver/postgres v1.6.0/go.mod h1:vUw0mrGgrTK+uPHEhAdV4sfFELrByKVGnaVRkXDhtWo=
 +gorm.io/gorm v1.31.1 h1:7CA8FTFz/gRfgqgpeKIBcervUn3xSyPUmr6B2WXJ7kg=
 +gorm.io/gorm v1.31.1/go.mod h1:XyQVbO2k6YkOis7C2437jSit3SsDK72s7n7rsSHd+Gs=
+diff --git a/main.go b/main.go
+index 0c1afc7..23e7d26 100644
+--- a/main.go
++++ b/main.go
+@@ -38,11 +38,18 @@ func run(ctx context.Context, args []string, get func(string) string, input io.R
+ 	}
+ 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+ 	db, err := openStore(startup, cfg.database)
+-	cancel()
++	defer cancel()
+ 	if err != nil {
+ 		return errors.New("database connection or migration failed")
+ 	}
+ 	defer db.pool.Close()
++	if len(cfg.password) == 0 {
++		cfg.password, err = db.bootstrapPassword(startup, cfg, output)
++		if err != nil {
++			return fmt.Errorf("OAuth administrator bootstrap failed: %w", err)
++		}
++	}
++	cancel()
+ 	worker, stopWorker := context.WithCancel(ctx)
+ 	defer stopWorker()
+ 	go maintain(worker, db, logger, time.Minute)
 diff --git a/server.go b/server.go
 index 7af0913..5bca118 100644
 --- a/server.go
@@ -215,4 +260,147 @@ index 0000000..d25a0af
 +		return backendIdentity{}, false, nil
 +	}
 +	return backendIdentity{principal: row.FamilyGrant.Subject, grant: row.FamilyGrant.ID}, err == nil, err
++}
+diff --git a/gateway_password.go b/gateway_password.go
+new file mode 100644
+index 0000000..d7db48c
+--- /dev/null
++++ b/gateway_password.go
+@@ -0,0 +1,62 @@
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"errors"
++	"fmt"
++	"io"
++	"strings"
++
++	"golang.org/x/crypto/bcrypt"
++	"gorm.io/gorm"
++	"gorm.io/gorm/clause"
++)
++
++type gatewayPassword struct {
++	ID   string `gorm:"primaryKey"`
++	Hash []byte `gorm:"not null"`
++}
++
++func (gatewayPassword) TableName() string { return "mail_mcp_gateway_passwords" }
++
++func (db *store) bootstrapPassword(ctx context.Context, cfg config, output io.Writer) ([]byte, error) {
++	q := db.identity.WithContext(ctx)
++	m := q.Migrator()
++	if !m.HasTable(&gatewayPassword{}) {
++		if err := m.CreateTable(&gatewayPassword{}); err != nil && !m.HasTable(&gatewayPassword{}) {
++			return nil, errors.New("could not initialize password storage")
++		}
++	}
++	key := strings.Join([]string{cfg.issuer, cfg.resource, cfg.username}, "\x00")
++	row := gatewayPassword{ID: digest(key)}
++	find := func() error {
++		return q.Where(clause.Eq{Column: "id", Value: row.ID}).Take(&row).Error
++	}
++	switch err := find(); {
++	case err == nil:
++		return row.Hash, nil
++	case !errors.Is(err, gorm.ErrRecordNotFound):
++		return nil, errors.New("could not load password hash")
++	}
++	password := rand.Text()
++	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
++	if err != nil {
++		return nil, errors.New("could not generate password hash")
++	}
++	row.Hash = hash
++	created := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
++	if created.Error != nil {
++		return nil, errors.New("could not persist password hash")
++	}
++	if created.RowsAffected == 0 {
++		if err := find(); err != nil {
++			return nil, errors.New("could not load password hash")
++		}
++		return row.Hash, nil
++	}
++	if _, err := fmt.Fprintf(output, "Initial OAuth login password for %s: %s\n", cfg.username, password); err != nil {
++		return nil, errors.New("could not print the initial OAuth login password")
++	}
++	return row.Hash, nil
++}
+diff --git a/gateway_password_test.go b/gateway_password_test.go
+new file mode 100644
+index 0000000..2e375ce
+--- /dev/null
++++ b/gateway_password_test.go
+@@ -0,0 +1,69 @@
++package main
++
++import (
++	"bytes"
++	"crypto/rand"
++	"os"
++	"strings"
++	"sync"
++	"testing"
++
++	"golang.org/x/crypto/bcrypt"
++)
++
++func TestGatewayFirstStartPassword(t *testing.T) {
++	dsn := os.Getenv("TEST_DATABASE_URL")
++	if dsn == "" {
++		t.Skip("temporary PostgreSQL required")
++	}
++	ctx := t.Context()
++	env := map[string]string{"DATABASE_URL": dsn, "ISSUER_URL": fixtureIssuer, "RESOURCE_URL": fixtureResource}
++	if _, err := loadConfig(lookup(env)); err == nil {
++		t.Fatal("empty password accepted without enabling generation")
++	}
++	env["ADMIN_GENERATE_PASSWORD"] = "true"
++	env["ADMIN_USERNAME"] = strings.ToLower(rand.Text())
++	cfg, err := loadConfig(lookup(env))
++	if err != nil {
++		t.Fatal(err)
++	}
++	a, err := openStore(ctx, dsn)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer a.pool.Close()
++	b, err := openStore(ctx, dsn)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer b.pool.Close()
++	var hashes [2][]byte
++	var outputs [2]bytes.Buffer
++	var errs [2]error
++	var wg sync.WaitGroup
++	for i, replica := range []*store{a, b} {
++		wg.Go(func() {
++			hashes[i], errs[i] = replica.bootstrapPassword(ctx, cfg, &outputs[i])
++		})
++	}
++	wg.Wait()
++	for _, err := range errs {
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	prefix := "Initial OAuth login password for " + cfg.username + ": "
++	out := outputs[0].String() + outputs[1].String()
++	password, ok := strings.CutPrefix(strings.TrimSuffix(out, "\n"), prefix)
++	if !ok || len(password) != 26 || !bytes.Equal(hashes[0], hashes[1]) {
++		t.Fatal("first start did not emit exactly one password for both replicas")
++	}
++	if err := bcrypt.CompareHashAndPassword(hashes[0], []byte(password)); err != nil {
++		t.Fatal("the stored hash does not authorize the first-start password")
++	}
++	var restart bytes.Buffer
++	hash, err := b.bootstrapPassword(ctx, cfg, &restart)
++	if err != nil || restart.Len() != 0 || !bytes.Equal(hash, hashes[0]) {
++		t.Fatal("restart changed or reprinted the password")
++	}
 +}

@@ -25,7 +25,8 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 	g := NewWithT(t)
 	var b bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&b, nil))
-	base := gateway.Auth{DirectPrincipal: "direct"}
+	bearer := strings.Repeat("test", 8)
+	base := gateway.Auth{DirectPrincipal: "direct", Bearer: bearer}
 	server := Server(&app.Service{})
 	handler := HTTP(server, nil, base, log)
 	for _, tt := range []struct {
@@ -45,6 +46,7 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, "/mcp", strings.NewReader(tt.body))
 			r.RemoteAddr = "127.0.0.1:1"
+			r.Header.Set("Authorization", "Bearer "+bearer)
 			r.Header.Set("Accept", "application/json, text/event-stream")
 			if tt.content != "" {
 				r.Header.Set("Content-Type", tt.content)
@@ -65,6 +67,7 @@ func TestMCPTransportValidationAndLogs(t *testing.T) {
 	data := `{"jsonrpc":"2.0","id":1,"method":"events/subscribe","params":{"delivery":{"url":"https://private.example/a","secret":"whsec_fixture"}}}`
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(data))
 	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Authorization", "Bearer "+bearer)
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)

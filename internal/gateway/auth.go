@@ -99,10 +99,6 @@ func (a Auth) authenticate(r *http.Request) (Identity, error) {
 			return Identity{a.DirectPrincipal, DirectGrant(a.Bearer)}, nil
 		}
 	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if a.GatewayKey == "" && a.Bearer == "" && net.ParseIP(host).IsLoopback() {
-		return Identity{a.DirectPrincipal, ""}, nil
-	}
 	return Identity{}, nil
 }
 

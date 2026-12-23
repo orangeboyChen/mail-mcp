@@ -11,7 +11,7 @@ git apply /path/to/mail-mcp/deploy/sidecar-pr1-identity.patch
 docker build -t mcp-auth-sidecar:mail-mcp-identity .
 ```
 
-The patched sidecar derives the principal and grant from the validated token family. Its final rewrite adds `X-Mail-Mcp-Gateway`, `X-Mail-Mcp-Principal`, and `X-Mail-Mcp-Grant` from server-controlled values. The backend requires the shared secret and a loopback peer, then verifies the grant in PostgreSQL. Any request that supplies a gateway header without satisfying the boundary fails authentication. Sidecar static bearer mode is disabled when forwarding gateway identities. A separately configured backend bearer can be used for a trusted direct client.
+The patched sidecar derives the principal and grant from the validated token family. Its final rewrite adds `X-Mail-Mcp-Gateway`, `X-Mail-Mcp-Principal`, and `X-Mail-Mcp-Grant` from server-controlled values. The backend requires the shared secret and a loopback peer, then verifies the grant in PostgreSQL. Any request that supplies a gateway header without satisfying the boundary fails authentication. Sidecar static bearer mode is disabled when forwarding gateway identities. Direct backend HTTP requests require a configured bearer token, including from loopback.
 
 Local-login principals use `local:<username>`. Federated principals use `oidc:<subject>` from that sidecar's configured issuer. Use separate backend deployments for distinct OAuth issuers. A subscription follows the OAuth token family across access token refresh. Revoking a refresh family or removing account authorization prevents subsequent delivery. Access-token revocation stops that access token from calling the API. To stop already active subscriptions, unsubscribe, revoke the family, or revoke the principal's account access.
 
@@ -19,19 +19,23 @@ After the sidecar initializes its database, run `mail-mcp -install-grant-view` o
 
 ## Compose and Kubernetes
 
-The provided [Compose file](../deploy/compose.yaml) uses a shared external PostgreSQL database. Copy [.env.example](../.env.example) to `.env` in the repository root. Set the public `MAIL_MCP_OAUTH_ISSUER` and `MAIL_MCP_OAUTH_RESOURCE`, generate private values for `MAIL_MCP_GATEWAY_KEY` and `MAIL_MCP_EVENT_KEY`, and configure the accounts mount. Ensure the accounts file is readable by container UID 65532 while keeping its parent directory private. Set `MCP_AUTH_SIDECAR_IMAGE` to your identity-enabled build and `MCP_ADMIN_PASSWORD_HASH` using the sidecar's bcrypt instructions. Use `docker compose -f deploy/compose.yaml up -d --build`. Terminate public HTTPS on an external reverse proxy that forwards to `127.0.0.1:8080`.
+The [Compose example](../deploy/compose.yaml) uses shared PostgreSQL and starts the Passkey console with an empty mailbox list. Copy [.env.example](../.env.example) to `.env` and set the database URL, HTTPS OAuth issuer and resource, HTTPS management origin, encryption keys, gateway key, and patched sidecar image.
 
-The [Kubernetes example](../deploy/kubernetes.yaml) places both containers in one Pod. Its Service targets only the gateway port. Supply Secrets independently of the manifest. For example:
+Run `docker compose -f deploy/compose.yaml up -d --build`. Terminate public OAuth and MCP HTTPS on a reverse proxy forwarding to host loopback port 8080. Forward the private management HTTPS origin to host loopback port 8082. With the shared Compose database role, run `docker compose -f deploy/compose.yaml exec mail /mail-mcp -install-grant-view` once after gateway startup.
+
+On first startup, the sidecar generates a random password for its OAuth login user `admin`. Read the initial value with `docker compose -f deploy/compose.yaml logs gateway` and save it in a password manager. The gateway records the value once on startup output and stores its bcrypt hash in PostgreSQL. Keep gateway logs private. Future restarts use the saved hash. The mailbox management console enrolls its own Passkey using [the setup command](administration.md#deploy-the-admin-route).
+
+The [Kubernetes example](../deploy/kubernetes.yaml) places both containers in the same Pod. The Service targets the gateway port. Configure the gateway Secret with `DATABASE_URL`, `ISSUER_URL`, `RESOURCE_URL`, and the shared `MAIL_MCP_GATEWAY_KEY`. The backend Secret contains `MAIL_MCP_DATABASE_URL`, the matching OAuth issuer, resource, and gateway key, and both encryption keys.
 
 ```sh
 kubectl create secret generic mail-mcp-gateway --from-env-file=/secure/gateway.env
 kubectl create secret generic mail-mcp-backend --from-env-file=/secure/backend.env
-kubectl create secret generic mail-mcp-accounts --from-file=accounts.json=/secure/accounts.json
 kubectl apply -f deploy/kubernetes.yaml
+kubectl logs -l app=mail-mcp -c gateway --tail=-1
 ```
 
-The gateway Secret holds the sidecar's `DATABASE_URL`, `ISSUER_URL`, `RESOURCE_URL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, and the shared `MAIL_MCP_GATEWAY_KEY`. The backend Secret holds its own `MAIL_MCP_DATABASE_URL`, the matching OAuth issuer/resource and gateway key, the event encryption key, and the provider encryption key when mailbox OAuth is used. Configure the public HTTPS route for the entire gateway host, including OAuth discovery, authorization, registration, refresh, revocation, and `/mcp`. Any ingress with ordinary HTTP proxying works. Preserve HTTP entity bodies, response content types, and the `Mcp-*` headers. Apply the database grant view migration before connecting clients. Authorize Gmail and Outlook.com mailboxes from a trusted operator host using the same accounts Secret, PostgreSQL database, and provider encryption key. [Mailbox authorization](mailbox-oauth.md)
+Install the grant view before connecting clients. Configure the public HTTPS route for the gateway host, including discovery, authorization, registration, refresh, revocation, and `/mcp`. Preserve HTTP bodies, content types, and `Mcp-*` headers. Add mailboxes through the [console](administration.md).
 
 The backend `/healthz` returns 204 when its HTTP loop responds. `/readyz` also checks the configured PostgreSQL connection. Mail provider or webhook outages do not remove a replica from service. Kubernetes calls backend health endpoints on loopback using the binary's probe flag. Optional `/metrics` reports process watcher and delivery counters, and database-wide subscription and queue gauges without mailbox, user, URL, or callback labels.
 
-The admin console uses a separate listener and origin. Keep the public MCP route on the OAuth gateway. To add the console to a Compose or Kubernetes deployment, follow the [administration deployment instructions](administration.md).
+The [administration deployment instructions](administration.md) describe how to reach the separate management listener and enroll the first Passkey.

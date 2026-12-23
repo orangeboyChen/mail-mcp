@@ -74,12 +74,22 @@ func TestAuthenticatorBoundary(t *testing.T) {
 			g.Expect(rec.Body.String()).NotTo(ContainSubstring("private storage error"))
 		})
 	}
-	open := Auth{DirectPrincipal: "local"}
-	r := httptest.NewRequest("POST", "/mcp", nil)
-	r.RemoteAddr = "[::1]:80"
-	id, err := open.authenticate(r)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(id).To(Equal(Identity{Principal: "local"}))
+	for _, remote := range []string{"127.0.0.1:80", "[::1]:80"} {
+		t.Run("empty credentials "+remote, func(t *testing.T) {
+			g := NewWithT(t)
+			handler := (Auth{DirectPrincipal: "direct"}).Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("an unauthenticated request reached the MCP handler")
+			}))
+			r := httptest.NewRequest("POST", "/mcp", nil)
+			r.RemoteAddr = remote
+			r.Header.Set("Authorization", "Bearer ")
+			r.Header.Set(PrincipalHeader, "local:admin")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			g.Expect(w.Code).To(Equal(http.StatusUnauthorized))
+			g.Expect(w.Header().Get("WWW-Authenticate")).To(Equal("Bearer"))
+		})
+	}
 	g.Expect(DirectGrant("")).To(BeEmpty())
 	g.Expect(From(context.Background())).To(Equal(Identity{}))
 }

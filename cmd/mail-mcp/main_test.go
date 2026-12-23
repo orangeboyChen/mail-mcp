@@ -75,6 +75,7 @@ func TestHTTPReadOnlyAndManagedModes(t *testing.T) {
 			}
 			g.Eventually(func() int { return get("/healthz") }).WithTimeout(5 * time.Second).Should(Equal(204))
 			g.Expect(get("/readyz")).To(Equal(204))
+			g.Expect(get("/mcp")).To(Equal(http.StatusUnauthorized))
 			if managed {
 				g.Expect(get("/metrics")).To(Equal(200))
 			} else {

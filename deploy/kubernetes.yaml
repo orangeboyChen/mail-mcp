@@ -48,6 +48,8 @@ spec:
               value: http://127.0.0.1:8081/mcp
             - name: LISTEN_ADDR
               value: ":8080"
+            - name: ADMIN_GENERATE_PASSWORD
+              value: "true"
             - name: ENABLE_DCR
               value: "true"
           readinessProbe:
@@ -71,12 +73,8 @@ spec:
           env:
             - name: MAIL_MCP_EVENTS
               value: "true"
-            - name: MAIL_MCP_ACCOUNTS_FILE
-              value: /run/mail-mcp/accounts.json
-          volumeMounts:
-            - name: accounts
-              mountPath: /run/mail-mcp
-              readOnly: true
+            - name: MAIL_MCP_ADMIN_ORIGIN
+              value: http://localhost:8082
           readinessProbe:
             exec:
               command: [/mail-mcp, -probe, readyz]
@@ -88,8 +86,3 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-      volumes:
-        - name: accounts
-          secret:
-            secretName: mail-mcp-accounts
-            defaultMode: 0440

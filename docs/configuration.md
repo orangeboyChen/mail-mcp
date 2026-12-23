@@ -4,10 +4,10 @@ Use the root [.env.example](../.env.example) as the starting point for process a
 
 | Environment variable | Default and behavior |
 | --- | --- |
-| `MAIL_MCP_ACCOUNTS_FILE` or `MAIL_MCP_ACCOUNTS` | One required. Path to the mounted JSON Secret or the account JSON array itself. |
+| `MAIL_MCP_ACCOUNTS_FILE` or `MAIL_MCP_ACCOUNTS` | Optional seed list for the console. Console-free setups require one source. Use the path to a private JSON Secret or the JSON array itself. |
 | `MAIL_MCP_LISTEN` | `127.0.0.1:8081`. A non-loopback listener requires a direct bearer token. A trusted gateway requires loopback. |
 | `MAIL_MCP_DIRECT_PRINCIPAL` | `direct`. Name this principal in each account access map for local use. |
-| `MAIL_MCP_BEARER_TOKEN` | Optional secret of at least 32 bytes for trusted direct clients. Rotation invalidates subscriptions bound to the previous credential. |
+| `MAIL_MCP_BEARER_TOKEN` | Required for direct HTTP MCP clients, including loopback. Leave blank for a gateway-only deployment. Use at least 32 bytes. Rotation invalidates subscriptions bound to the previous credential. |
 | `MAIL_MCP_GATEWAY_KEY` | Shared secret of at least 32 bytes used only across the same-host gateway connection. |
 | `MAIL_MCP_OAUTH_ISSUER`, `MAIL_MCP_OAUTH_RESOURCE` | HTTPS issuer and exact MCP resource accepted from the sidecar's grant view. Required with the gateway key. |
 | `MAIL_MCP_DATABASE_URL` | PostgreSQL URL used for all backend durable state. Required with the OAuth gateway, mailbox OAuth, events, organize, or send. Use TLS and certificate verification across networks. |
@@ -27,6 +27,8 @@ Use the root [.env.example](../.env.example) as the starting point for process a
 | `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for intentionally trusted egress routes. In a transparent proxy with Fake-IP DNS, use `198.18.0.0/15`. Every resolved address must pass the same policy. |
 | `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
 | `MAIL_MCP_METRICS` | `false`. Enables Prometheus exposition on the backend's `/metrics` with events enabled. Keep it on the private listener. |
+
+The default deployments start with an empty mailbox list. Add addresses and provider credentials in the Passkey console. To seed the console or run without it, use a private copy of [accounts.example.json](../deploy/accounts.example.json) and set `MAIL_MCP_ACCOUNTS_FILE`. For one-time console imports, the database becomes the source of mailbox configuration afterward.
 
 Each account has `id`, `address`, optional `display_name` and `user` (both default to the address), and an `access` map keyed by MCP principal. The admin console generates IDs for newly added mailboxes. The map values can enable `organize` and `send`. Set `drafts` and `trash` to exact IMAP folder names. Reconfigure server-side to add or revoke access, and roll all replicas together so they use consistent rules.
 
