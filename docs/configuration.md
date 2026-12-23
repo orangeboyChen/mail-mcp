@@ -1,6 +1,6 @@
 # Configuration
 
-The root [.env.example](../.env.example) lists every supported service setting and the optional test database URL. Only the database URL and encryption key are required for the local console. HTTP MCP access additionally requires a bearer token. Mailbox details are entered in the console.
+The root [.env.example](../.env.example) lists every supported service setting. Only the database URL and encryption key are required for the local console. HTTP MCP access additionally requires a bearer token. Mailbox details are entered in the console.
 
 | Environment variable | Default and behavior |
 | --- | --- |
@@ -20,7 +20,6 @@ The root [.env.example](../.env.example) lists every supported service setting a
 | `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
 | `MAIL_MCP_METRICS` | `false`. Enables Prometheus metrics when HTTP events are enabled. |
 | `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for trusted webhook egress. For an intentional transparent-proxy Fake-IP route, set `198.18.0.0/15`. |
-| `TEST_DATABASE_URL` | Optional for development. PostgreSQL connection used by integration tests with permission to create disposable databases. |
 
 The management listener uses `http://localhost:8082/admin/`. The container example binds it to the container interface with `-container-admin` and publishes the port only on host loopback. See the [management setup](administration.md).
 

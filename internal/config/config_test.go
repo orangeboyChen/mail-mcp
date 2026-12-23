@@ -133,14 +133,12 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 	g := NewWithT(t)
 	template, err := os.ReadFile("../../.env.example")
 	g.Expect(err).NotTo(HaveOccurred())
+	source, err := os.ReadFile("config.go")
+	g.Expect(err).NotTo(HaveOccurred())
 	settings := map[string]bool{}
-	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_|TEST_DATABASE_)[A-Z_]+)"`)
-	for _, path := range []string{"config.go", "../testdb/database.go"} {
-		source, err := os.ReadFile(path)
-		g.Expect(err).NotTo(HaveOccurred())
-		for _, match := range names.FindAllSubmatch(source, -1) {
-			settings[string(match[1])] = true
-		}
+	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_)[A-Z_]+)"`)
+	for _, match := range names.FindAllSubmatch(source, -1) {
+		settings[string(match[1])] = true
 	}
 	for _, match := range regexp.MustCompile(`(?m)^([A-Z_]+)=`).FindAllSubmatch(template, -1) {
 		key := string(match[1])
