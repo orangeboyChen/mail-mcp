@@ -287,14 +287,17 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 	defer cancel()
 	owner := rand.Text()
 	w, ok, err := s.Store.Lease(ctx, t, owner, leaseTime)
+	if ok || err != nil {
+		// A cancellation can hide the result of a lease already committed by PostgreSQL.
+		defer func() {
+			rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer stop()
+			s.Store.Release(rctx, w)
+		}()
+	}
 	if err != nil || !ok {
 		return
 	}
-	defer func() {
-		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer stop()
-		s.Store.Release(rctx, w)
-	}()
 	s.Watchers.Add(1)
 	defer s.Watchers.Add(-1)
 	done := make(chan struct{})

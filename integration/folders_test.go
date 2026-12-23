@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
+	"gorm.io/gorm"
 )
 
 type folderSyncLog struct {
@@ -77,17 +79,28 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	account.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX", "中文"}}
 	rec, err = dir.Update(ctx, account, rec.Version, true)
 	g.Expect(err).NotTo(HaveOccurred())
+	const interruptLease = "fixture:interrupt-lease-after-commit"
+	var interrupted atomic.Bool
+	g.Expect(store.DB.Callback().Create().After("gorm:commit_or_rollback_transaction").
+		Register(interruptLease, func(tx *gorm.DB) {
+			if tx.Statement.Table == "mail_mcp_checkpoints" && tx.Statement.Clauses["RETURNING"].Name != "" &&
+				interrupted.CompareAndSwap(false, true) {
+				tx.AddError(context.Canceled)
+			}
+		})).To(Succeed())
 	fullCtx, stopFull := context.WithCancel(ctx)
 	fullDone := make(chan struct{})
 	go func() { defer close(fullDone); e.Run(fullCtx) }()
 	func() {
 		defer func() { stopFull(); <-fullDone }()
 		g.Eventually(deferred).WithTimeout(5 * time.Second).Should(Receive())
+		g.Eventually(interrupted.Load).WithTimeout(5 * time.Second).Should(BeTrue())
 		targets, err := store.Targets(ctx)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(targets).To(HaveLen(1))
 		g.Expect(targets[0].Target).To(Equal(inbox))
 	}()
+	g.Expect(store.DB.Callback().Create().Remove(interruptLease)).To(Succeed())
 
 	inbound(t, user, "INBOX", "queued", "Queued before exclusion")
 	w, ok, err := store.Lease(ctx, inbox, "fixture", time.Minute)
