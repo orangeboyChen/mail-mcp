@@ -21,7 +21,7 @@ type memoryVault struct {
 	data map[string][]byte
 }
 
-func (v *memoryVault) Update(_ context.Context, id string, apply func([]byte) ([]byte, error)) error {
+func (v *memoryVault) Update(_ context.Context, _ string, id string, apply func([]byte) ([]byte, error)) error {
 	next, err := apply(v.data[id])
 	if err == nil && next != nil {
 		v.data[id] = next

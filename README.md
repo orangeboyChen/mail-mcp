@@ -19,6 +19,10 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 
 [Configuration reference](docs/configuration.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
 
+## Administration
+
+The optional web console manages mailbox settings, provider OAuth, permissions, and connectivity from one page. Managed deployments use PostgreSQL for encrypted configuration and apply edits without a service restart. Issue a one-time setup token to enroll the first administrator Passkey. Later visits sign in with a Passkey. [Administration setup](docs/administration.md)
+
 ## Mail tools
 
 | Tools | Behavior |

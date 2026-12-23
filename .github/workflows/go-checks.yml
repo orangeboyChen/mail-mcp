@@ -25,6 +25,15 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - name: Check and build the administration frontend
+        working-directory: web/admin
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run build
       - name: Check formatting, dependencies, generated mocks and build
         run: |
           unformatted=$(gofmt -l .)

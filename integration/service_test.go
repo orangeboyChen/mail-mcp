@@ -900,9 +900,16 @@ func TestPushFallbackIsExplicit(t *testing.T) {
 	}
 }
 
+type legacyAppend struct{ imapserver.Session }
+
+func (s legacyAppend) Append(folder string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {
+	_, err := s.Session.Append(folder, r, options)
+	return nil, err
+}
+
 func TestIMAPBoundsAndLegacyDraftFallback(t *testing.T) {
 	g := NewWithT(t)
-	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}})
+	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}}, func(session imapserver.Session) imapserver.Session { return legacyAppend{session} })
 	ctx := t.Context()
 	for i := range 3 {
 		inbound(t, u, "INBOX", fmt.Sprint(i), "page")

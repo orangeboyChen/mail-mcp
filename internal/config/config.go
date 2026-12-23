@@ -22,6 +22,7 @@ import (
 )
 
 type Config struct {
+	AdminOrigin, AdminListen                                                             string
 	Listen, DatabaseURL, Bearer, DirectPrincipal, GatewayKey, OAuthIssuer, OAuthResource string
 	Source, LogLevel                                                                     string
 	Events, Polling, Metrics                                                             bool
@@ -33,7 +34,7 @@ type Config struct {
 	CallbackPolicy                                                                       webhook.Policy
 }
 
-type accountConfig struct {
+type AccountInput struct {
 	EventSource       string                        `json:"event_source"`
 	Provider          string                        `json:"provider"`
 	SMTPTLS           string                        `json:"smtp_tls"`
@@ -63,6 +64,18 @@ func Load() (Config, error) {
 		return c, errors.New("MAIL_MCP_LISTEN must be a literal IP and port")
 	}
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
+	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
+	c.AdminListen = env("MAIL_MCP_ADMIN_LISTEN", "127.0.0.1:8082")
+	if c.AdminOrigin != "" {
+		host, _, err := net.SplitHostPort(c.AdminListen)
+		ip := net.ParseIP(host)
+		if err != nil || ip == nil || (!ip.IsLoopback() && !strings.HasPrefix(c.AdminOrigin, "https://")) {
+			return c, errors.New("MAIL_MCP_ADMIN_LISTEN requires a literal IP and an HTTPS admin origin for non-loopback binds")
+		}
+		if c.DatabaseURL == "" {
+			return c, errors.New("MAIL_MCP_DATABASE_URL is required for mailbox administration")
+		}
+	}
 	c.Bearer = os.Getenv("MAIL_MCP_BEARER_TOKEN")
 	c.DirectPrincipal = env("MAIL_MCP_DIRECT_PRINCIPAL", "direct")
 	c.GatewayKey = os.Getenv("MAIL_MCP_GATEWAY_KEY")
@@ -135,12 +148,12 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	c.Accounts, err = accounts()
+	c.Accounts, err = accounts(c.AdminOrigin != "")
 	if err != nil {
 		return c, err
 	}
 	durable := c.Events
-	providerOAuth := false
+	providerOAuth := c.AdminOrigin != ""
 	for _, a := range c.Accounts {
 		providerOAuth = providerOAuth || a.OAuth.ID != ""
 		for _, grants := range a.Access {
@@ -184,7 +197,7 @@ func validHTTPS(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.RawQuery == ""
 }
 
-func accounts() ([]domain.Account, error) {
+func accounts(allowEmpty bool) ([]domain.Account, error) {
 	raw := []byte(os.Getenv("MAIL_MCP_ACCOUNTS"))
 	if file := os.Getenv("MAIL_MCP_ACCOUNTS_FILE"); file != "" {
 		if len(raw) != 0 {
@@ -200,53 +213,71 @@ func accounts() ([]domain.Account, error) {
 			return nil, errors.New("cannot read configured accounts Secret")
 		}
 	}
-	var cfg []accountConfig
+	if len(raw) == 0 && allowEmpty {
+		return nil, nil
+	}
+	var cfg []AccountInput
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 128<<10 || d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || len(cfg) == 0 || len(cfg) > 32 {
+	if len(raw) > 128<<10 || d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || (!allowEmpty && len(cfg) == 0) || len(cfg) > 32 {
 		return nil, errors.New("account configuration must contain 1–32 valid account objects")
 	}
 	seen := map[string]bool{}
 	out := make([]domain.Account, 0, len(cfg))
 	for i, a := range cfg {
-		addr, err := mail.ParseAddress(a.Address)
-		if !accountID.MatchString(a.ID) || seen[a.ID] || err != nil || addr.Address != a.Address || len(a.Access) == 0 {
-			return nil, fmt.Errorf("invalid account at position %d", i+1)
-		}
-		seen[a.ID] = true
-		for principal := range a.Access {
-			if !validPrincipal(principal) {
-				return nil, errors.New("invalid account principal")
-			}
-		}
-		if a.User == "" {
-			a.User = a.Address
-		}
-		if err := applyProvider(&a); err != nil {
+		account, err := a.Account()
+		if err != nil {
 			return nil, fmt.Errorf("account at position %d: %w", i+1, err)
 		}
-		for _, endpoint := range []string{a.IMAP, a.SMTP} {
-			host, port, err := net.SplitHostPort(endpoint)
-			n, portErr := strconv.Atoi(port)
-			if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
-				return nil, errors.New("mail endpoints must use host:port")
-			}
+		if seen[account.ID] {
+			return nil, fmt.Errorf("duplicate account ID at position %d", i+1)
 		}
-		if a.EASURL != "" && (!validHTTPS(a.EASURL) || a.EASUser == "" || a.EASPassword == "") {
-			return nil, errors.New("EAS requires an explicit HTTPS endpoint and separate credentials")
-		}
-		for _, folder := range []string{a.Drafts, a.Trash} {
-			if folder != "" && !domain.ValidFolder(folder) {
-				return nil, errors.New("invalid configured folder")
-			}
-		}
-		out = append(out, domain.Account{Provider: a.Provider, EventSource: a.EventSource, SMTPTLS: a.SMTPTLS, OAuth: a.OAuth, ID: a.ID, Address: a.Address, User: a.User, Password: a.AuthorizationCode, IMAP: a.IMAP, SMTP: a.SMTP,
-			Drafts: a.Drafts, Trash: a.Trash, Access: a.Access, EASURL: a.EASURL, EASUser: a.EASUser, EASPassword: a.EASPassword, EASVersion: a.EASVersion})
+		seen[account.ID] = true
+		out = append(out, account)
 	}
 	return out, nil
 }
 
-func applyProvider(a *accountConfig) error {
+func (a AccountInput) Account() (domain.Account, error) {
+	addr, err := mail.ParseAddress(a.Address)
+	if !accountID.MatchString(a.ID) || err != nil || addr.Address != a.Address || len(a.Access) == 0 {
+		return domain.Account{}, errors.New("invalid account ID, address, or principal permissions")
+	}
+	for principal := range a.Access {
+		if !validPrincipal(principal) {
+			return domain.Account{}, errors.New("invalid account principal")
+		}
+	}
+	if a.User == "" {
+		a.User = a.Address
+	}
+	if strings.ContainsFunc(a.User, unicode.IsControl) {
+		return domain.Account{}, errors.New("invalid mailbox username")
+	}
+	if err := applyProvider(&a); err != nil {
+		return domain.Account{}, err
+	}
+	for _, endpoint := range []string{a.IMAP, a.SMTP} {
+		host, port, err := net.SplitHostPort(endpoint)
+		n, portErr := strconv.Atoi(port)
+		if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
+			return domain.Account{}, errors.New("mail endpoints must use host:port")
+		}
+	}
+	if a.EASURL != "" && (!validHTTPS(a.EASURL) || a.EASUser == "" || a.EASPassword == "") {
+		return domain.Account{}, errors.New("EAS requires an explicit HTTPS endpoint and separate credentials")
+	}
+	for _, folder := range []string{a.Drafts, a.Trash} {
+		if folder != "" && !domain.ValidFolder(folder) {
+			return domain.Account{}, errors.New("invalid configured folder")
+		}
+	}
+	return domain.Account{Provider: a.Provider, EventSource: a.EventSource, SMTPTLS: a.SMTPTLS, OAuth: a.OAuth, ID: a.ID,
+		Address: a.Address, User: a.User, Password: a.AuthorizationCode, IMAP: a.IMAP, SMTP: a.SMTP, Drafts: a.Drafts, Trash: a.Trash,
+		Access: a.Access, EASURL: a.EASURL, EASUser: a.EASUser, EASPassword: a.EASPassword, EASVersion: a.EASVersion}, nil
+}
+
+func applyProvider(a *AccountInput) error {
 	switch a.EventSource {
 	case "", "auto", "imap-idle", "eas":
 	default:

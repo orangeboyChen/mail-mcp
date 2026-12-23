@@ -27,6 +27,8 @@ func configure(t *testing.T, listen string) {
 	t.Setenv("MAIL_MCP_METRICS", "false")
 	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
 	t.Setenv("MAIL_MCP_LISTEN", listen)
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
+	t.Setenv("MAIL_MCP_ADMIN_LISTEN", "")
 }
 
 func address(t *testing.T) string {
@@ -61,7 +63,7 @@ func TestHTTPReadOnlyAndManagedModes(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- run(ctx, false, "") }()
+			go func() { done <- run(ctx, false, "", false) }()
 			client := &http.Client{Timeout: time.Second}
 			get := func(path string) int {
 				response, err := client.Get("http://" + addr + path)
@@ -87,16 +89,16 @@ func TestHTTPReadOnlyAndManagedModes(t *testing.T) {
 func TestStartupAndProbes(t *testing.T) {
 	g := NewWithT(t)
 	configure(t, "invalid")
-	g.Expect(run(t.Context(), false, "")).To(MatchError(ContainSubstring("literal IP")))
+	g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("literal IP")))
 	configure(t, "127.0.0.1:0")
 	t.Setenv("MAIL_MCP_DATABASE_URL", "invalid database url")
-	g.Expect(run(t.Context(), false, "")).To(MatchError(ContainSubstring("configuration")))
+	g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("configuration")))
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	g.Expect(err).NotTo(HaveOccurred())
 	defer l.Close()
 	t.Setenv("MAIL_MCP_LISTEN", l.Addr().String())
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
-	g.Expect(run(t.Context(), false, "")).To(MatchError(ContainSubstring("address already in use")))
+	g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("address already in use")))
 	g.Expect(probeLoopback("other")).To(MatchError(ContainSubstring("invalid probe")))
 	local, err := net.Listen("tcp", "127.0.0.1:8081")
 	if err != nil {
@@ -118,8 +120,8 @@ func TestStartupAndProbes(t *testing.T) {
 		t.Setenv("MAIL_MCP_DATABASE_URL", db)
 		t.Setenv("MAIL_MCP_EVENTS", "true")
 		t.Setenv("MAIL_MCP_EVENT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-		g.Expect(run(t.Context(), true, "")).To(MatchError(ContainSubstring("require Streamable HTTP")))
-		g.Expect(run(t.Context(), false, "")).To(MatchError(ContainSubstring("require a gateway")))
+		g.Expect(run(t.Context(), true, "", false)).To(MatchError(ContainSubstring("require Streamable HTTP")))
+		g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("require a gateway")))
 	}
 }
 
@@ -133,15 +135,15 @@ func TestStdioAtEOF(t *testing.T) {
 	original := os.Stdin
 	defer func() { os.Stdin = original }()
 	os.Stdin = in
-	g.Expect(run(t.Context(), true, "")).To(Succeed())
+	g.Expect(run(t.Context(), true, "", false)).To(Succeed())
 }
 
 func TestMailboxAuthorizationStartup(t *testing.T) {
 	g := NewWithT(t)
 	configure(t, "127.0.0.1:0")
-	g.Expect(run(t.Context(), true, "qq")).To(MatchError(ContainSubstring("choose stdio")))
-	g.Expect(run(t.Context(), false, "qq")).To(MatchError(ContainSubstring("does not use OAuth")))
-	g.Expect(run(t.Context(), false, "foreign")).To(MatchError(ContainSubstring("unknown mailbox")))
+	g.Expect(run(t.Context(), true, "qq", false)).To(MatchError(ContainSubstring("choose stdio")))
+	g.Expect(run(t.Context(), false, "qq", false)).To(MatchError(ContainSubstring("does not use OAuth")))
+	g.Expect(run(t.Context(), false, "foreign", false)).To(MatchError(ContainSubstring("unknown mailbox")))
 	account := mail.Account{ID: "gmail", OAuth: mail.OAuthClient{ID: "synthetic"}}
 	got, err := authorizationAccount([]mail.Account{account}, "gmail")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -153,11 +155,65 @@ func TestMailboxAuthorizationStartup(t *testing.T) {
 	t.Setenv("MAIL_MCP_ACCOUNTS", `[{"id":"gmail","provider":"gmail","address":"gmail@example.invalid","oauth":{"client_id":"synthetic"},"access":{"direct":{}}}]`)
 	t.Setenv("MAIL_MCP_DATABASE_URL", dsn)
 	t.Setenv("MAIL_MCP_PROVIDER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	g.Expect(run(t.Context(), false, "incorrect-account")).To(MatchError(ContainSubstring("unknown mailbox")))
+	g.Expect(run(t.Context(), false, "incorrect-account", false)).To(MatchError(ContainSubstring("unknown mailbox")))
 	occupied, err := net.Listen("tcp4", "127.0.0.1:53682")
 	if err == nil {
 		defer occupied.Close()
-		g.Expect(run(t.Context(), false, "gmail")).To(MatchError(ContainSubstring("loopback mailbox authorization port")))
+		g.Expect(run(t.Context(), false, "gmail", false)).To(MatchError(ContainSubstring("loopback mailbox authorization port")))
 	}
 
+}
+
+func TestManagedAdminStartupAndSeparateListener(t *testing.T) {
+	g := NewWithT(t)
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL is required for admin startup")
+	}
+	mcpAddress, adminAddress := address(t), address(t)
+	configure(t, mcpAddress)
+	g.Expect(run(t.Context(), false, "", true)).To(MatchError(ContainSubstring("ADMIN_ORIGIN")))
+	g.Expect(run(t.Context(), true, "", true)).To(MatchError(ContainSubstring("single command")))
+	t.Setenv("MAIL_MCP_ACCOUNTS", "")
+	t.Setenv("MAIL_MCP_ADMIN_LISTEN", adminAddress)
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "http://localhost:"+strings.Split(adminAddress, ":")[1])
+	g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("required for mailbox administration")))
+	t.Setenv("MAIL_MCP_DATABASE_URL", dbURL)
+	t.Setenv("MAIL_MCP_ADMIN_LISTEN", "0.0.0.0:0")
+	g.Expect(run(t.Context(), false, "", false)).To(MatchError(ContainSubstring("non-loopback")))
+	t.Setenv("MAIL_MCP_ADMIN_LISTEN", adminAddress)
+	t.Setenv("MAIL_MCP_PROVIDER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	f, err := os.CreateTemp(t.TempDir(), "setup")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer f.Close()
+	stdout := os.Stdout
+	os.Stdout = f
+	err = run(t.Context(), false, "", true)
+	os.Stdout = stdout
+	g.Expect(err).NotTo(HaveOccurred())
+	raw, err := os.ReadFile(f.Name())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(strings.TrimSpace(string(raw))).To(HaveLen(26))
+	g.Expect(run(t.Context(), false, "missing", false)).To(MatchError(ContainSubstring("unavailable")))
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ch := make(chan error, 1)
+	go func() { ch <- run(ctx, false, "", false) }()
+	client := &http.Client{Timeout: time.Second}
+	adminURL := "http://localhost:" + strings.Split(adminAddress, ":")[1]
+	g.Eventually(func() int {
+		r, err := client.Get(adminURL + "/admin/api/session")
+		if err != nil {
+			return 0
+		}
+		defer r.Body.Close()
+		return r.StatusCode
+	}).WithTimeout(4 * time.Second).Should(Equal(200))
+	resp, err := client.Get("http://" + mcpAddress + "/admin/")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	g.Expect(resp.StatusCode).To(Equal(404))
+	stop()
+	g.Eventually(ch).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 }

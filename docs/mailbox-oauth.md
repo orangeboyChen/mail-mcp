@@ -2,6 +2,8 @@
 
 Mail MCP uses a separate OAuth grant for each configured provider mailbox. The operator creates these grants once, and the MCP OAuth sidecar authorizes who can access them through a single MCP connection. Account credentials and Microsoft or Google tokens are server-side configuration.
 
+The administration console can connect managed mailboxes directly. Register its exact `/admin/oauth/callback` URL with the provider. Use a web application client for an HTTPS admin origin, or use the desktop application flow below from a local terminal. [Administration setup](administration.md)
+
 ## Register an OAuth application
 
 - **Gmail or Google Workspace.** Create an OAuth Desktop application, configure its consent screen, and authorize the account under your organization's rules. Use the installed app's client ID and client secret in the mailbox Secret. Gmail's IMAP and SMTP OAuth use the `https://mail.google.com/` scope, which Google classifies as restricted. An external app may require Google verification, and a test consent configuration can issue short-lived refresh tokens. Eligible accounts can instead supply a Google app password as `authorization_code` without configuring `oauth`. [Google OAuth for Gmail IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol)

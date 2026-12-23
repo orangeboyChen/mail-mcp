@@ -17,7 +17,7 @@ import (
 
 type eventError struct{}
 
-func (eventError) Available(gateway.Identity) bool { return false }
+func (eventError) Available(context.Context, gateway.Identity) bool { return false }
 func (eventError) Request(context.Context, gateway.Identity, string, json.RawMessage) (any, *events.RPCError) {
 	return nil, &events.RPCError{Code: -32015, Message: "Verification failed", Data: map[string]any{"reason": "dns_error"}}
 }

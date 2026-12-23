@@ -17,11 +17,12 @@ import (
 )
 
 type Service struct {
-	Accounts []domain.Account
-	Mailbox  domain.Mailbox
-	Sender   domain.Sender
-	Store    *postgres.Store
-	Events   bool
+	Accounts  []domain.Account
+	Directory *postgres.Directory
+	Mailbox   domain.Mailbox
+	Sender    domain.Sender
+	Store     *postgres.Store
+	Events    bool
 }
 
 type AccountInfo struct {
@@ -31,20 +32,39 @@ type AccountInfo struct {
 	Permissions domain.Permissions `json:"permissions"`
 }
 
-func (s *Service) List(ctx context.Context) []AccountInfo {
+func (s *Service) currentAccounts(ctx context.Context) ([]domain.Account, error) {
+	if s.Directory != nil {
+		return s.Directory.Active(ctx, s.Store.Pool)
+	}
+	return s.Accounts, nil
+}
+
+func (s *Service) List(ctx context.Context) ([]AccountInfo, error) {
 	id := gateway.From(ctx)
 	out := []AccountInfo{}
-	for _, a := range s.Accounts {
+	accounts, err := s.currentAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range accounts {
 		if p, ok := a.Access[id.Principal]; ok {
 			out = append(out, AccountInfo{ID: a.ID, Address: a.Address, Provider: a.Provider, Permissions: p})
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Service) Account(ctx context.Context, id string) (domain.Account, domain.Permissions, error) {
 	principal := gateway.From(ctx).Principal
-	for _, a := range s.Accounts {
+	accounts := s.Accounts
+	if s.Directory != nil {
+		rec, err := s.Directory.Get(ctx, s.Store.Pool, id, true)
+		if err != nil {
+			return domain.Account{}, domain.Permissions{}, err
+		}
+		accounts = []domain.Account{rec.Account}
+	}
+	for _, a := range accounts {
 		if a.ID == id {
 			if p, ok := a.Access[principal]; ok {
 				return a, p, nil
@@ -327,7 +347,11 @@ func (s *Service) execute(ctx context.Context, key string, date time.Time, m Mut
 		return "failed", "", err
 	}
 	if s.Events {
-		for _, a := range s.Accounts {
+		accounts, err := s.currentAccounts(ctx)
+		if err != nil {
+			return "failed", "", err
+		}
+		for _, a := range accounts {
 			// Suppress our originated messages even when the provider routes them
 			// into another locally configured account by forwarding or alias.
 			if err := s.Store.Suppress(ctx, a.ID, internetID); err != nil {

@@ -1,0 +1,15 @@
+{
+  "name": "mail-mcp-admin",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.3.14",
+  "scripts": {
+    "build": "bun run build.ts",
+    "check": "bun run tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "sass": "1.95.0",
+    "typescript": "5.9.3"
+  }
+}

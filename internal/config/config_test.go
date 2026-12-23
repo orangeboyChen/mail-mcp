@@ -135,18 +135,18 @@ func TestMixedProviderConfiguration(t *testing.T) {
 	g.Expect(cfg.Accounts[3].OAuth.ID).To(BeEmpty())
 	g.Expect(cfg.Accounts[4].SMTP).To(Equal("smtp.example.invalid:587"))
 	for _, tt := range []struct {
-		config accountConfig
+		config AccountInput
 		reason string
 	}{
-		{accountConfig{Provider: "unknown"}, "unknown mail provider"},
-		{accountConfig{EventSource: "unknown"}, "event_source"},
-		{accountConfig{Provider: "outlook"}, "requires mailbox OAuth"},
-		{accountConfig{Provider: "gmail", SMTPTLS: "disabled"}, "smtp_tls"},
-		{accountConfig{Provider: "gmail", IMAP: "foreign.invalid:993", OAuth: domain.OAuthClient{ID: "client"}}, "provider mail hosts"},
-		{accountConfig{Provider: "outlook", SMTPTLS: "implicit", OAuth: domain.OAuthClient{ID: "client"}}, "STARTTLS"},
-		{accountConfig{Provider: "qq", OAuth: domain.OAuthClient{ID: "client"}}, "available for gmail and outlook"},
-		{accountConfig{Provider: "gmail", AuthorizationCode: "code", OAuth: domain.OAuthClient{ID: "client"}}, "choose mailbox OAuth"},
-		{accountConfig{Provider: "gmail"}, "authorization code is required"},
+		{AccountInput{Provider: "unknown"}, "unknown mail provider"},
+		{AccountInput{EventSource: "unknown"}, "event_source"},
+		{AccountInput{Provider: "outlook"}, "requires mailbox OAuth"},
+		{AccountInput{Provider: "gmail", SMTPTLS: "disabled"}, "smtp_tls"},
+		{AccountInput{Provider: "gmail", IMAP: "foreign.invalid:993", OAuth: domain.OAuthClient{ID: "client"}}, "provider mail hosts"},
+		{AccountInput{Provider: "outlook", SMTPTLS: "implicit", OAuth: domain.OAuthClient{ID: "client"}}, "STARTTLS"},
+		{AccountInput{Provider: "qq", OAuth: domain.OAuthClient{ID: "client"}}, "available for gmail and outlook"},
+		{AccountInput{Provider: "gmail", AuthorizationCode: "code", OAuth: domain.OAuthClient{ID: "client"}}, "choose mailbox OAuth"},
+		{AccountInput{Provider: "gmail"}, "authorization code is required"},
 	} {
 		g.Expect(applyProvider(&tt.config)).To(MatchError(ContainSubstring(tt.reason)))
 	}

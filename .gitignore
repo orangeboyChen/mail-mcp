@@ -2,3 +2,7 @@
 /coverage.out
 /.env
 /deploy/secrets/
+/web/admin/node_modules/
+/internal/admin/assets/app.js
+/internal/admin/assets/index.html
+/internal/admin/assets/styles.css

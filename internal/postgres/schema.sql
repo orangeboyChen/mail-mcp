@@ -61,3 +61,39 @@ CREATE TABLE IF NOT EXISTS mail_mcp_provider_tokens (
     account_key text PRIMARY KEY,
     credential bytea NOT NULL
 );
+
+ALTER TABLE mail_mcp_provider_tokens ADD COLUMN IF NOT EXISTS mailbox_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS mail_mcp_provider_tokens_mailbox ON mail_mcp_provider_tokens(mailbox_id);
+
+CREATE TABLE IF NOT EXISTS mail_mcp_mailboxes (
+    id text PRIMARY KEY,
+    encrypted bytea NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    version bigint NOT NULL DEFAULT 1,
+    deleted boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS mail_mcp_mailbox_import (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
+);
+
+CREATE TABLE IF NOT EXISTS mail_mcp_admin_bootstrap (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    token_hash bytea NOT NULL,
+    expires timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_mcp_admin_passkeys (
+    id bytea PRIMARY KEY,
+    credential jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_mcp_admin_sessions (
+    token_hash bytea PRIMARY KEY,
+    expires timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_mcp_admin_flows (
+    token_hash bytea PRIMARY KEY,
+    kind text NOT NULL,
+    data jsonb NOT NULL,
+    expires timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_mcp_admin_sessions_expiry ON mail_mcp_admin_sessions(expires);
+CREATE INDEX IF NOT EXISTS mail_mcp_admin_flows_expiry ON mail_mcp_admin_flows(expires);

@@ -30,6 +30,7 @@ var definition = json.RawMessage(`{"events":[{"name":"email.received","descripti
 type Service struct {
 	Store                                   *postgres.Store
 	Accounts                                []mail.Account
+	Directory                               *postgres.Directory
 	IMAP                                    mail.Incoming
 	Idle, EAS                               mail.WakeSource
 	Strategy                                string
@@ -71,21 +72,39 @@ type RPCError struct {
 
 func rpcError(code int, msg string) *RPCError { return &RPCError{Code: code, Message: msg} }
 
-func (s *Service) account(principal, id string) (mail.Account, bool) {
-	for _, a := range s.Accounts {
-		if a.ID == id {
-			_, ok := a.Access[principal]
-			return a, ok
-		}
+func (s *Service) accounts(ctx context.Context) ([]mail.Account, error) {
+	if s.Directory != nil {
+		return s.Directory.Active(ctx, s.Store.Pool)
 	}
-	return mail.Account{}, false
+	return s.Accounts, nil
 }
 
-func (s *Service) Available(id gateway.Identity) bool {
+func (s *Service) account(ctx context.Context, q postgres.Query, principal, id string) (mail.Account, bool, error) {
+	accounts := s.Accounts
+	if s.Directory != nil {
+		record, err := s.Directory.Get(ctx, q, id, true)
+		if errors.Is(err, postgres.ErrMailboxMissing) {
+			return mail.Account{}, false, nil
+		}
+		if err != nil {
+			return mail.Account{}, false, err
+		}
+		accounts = []mail.Account{record.Account}
+	}
+	for _, a := range accounts {
+		if a.ID == id {
+			_, ok := a.Access[principal]
+			return a, ok, nil
+		}
+	}
+	return mail.Account{}, false, nil
+}
+
+func available(id gateway.Identity, accounts []mail.Account) bool {
 	if id.Grant == "" {
 		return false
 	}
-	for _, a := range s.Accounts {
+	for _, a := range accounts {
 		if _, ok := a.Access[id.Principal]; ok {
 			return true
 		}
@@ -93,8 +112,17 @@ func (s *Service) Available(id gateway.Identity) bool {
 	return false
 }
 
+func (s *Service) Available(ctx context.Context, id gateway.Identity) bool {
+	accounts, err := s.accounts(ctx)
+	return err == nil && available(id, accounts)
+}
+
 func (s *Service) Request(ctx context.Context, id gateway.Identity, method string, raw json.RawMessage) (any, *RPCError) {
-	if !s.Available(id) {
+	all, err := s.accounts(ctx)
+	if err != nil {
+		return nil, rpcError(-32603, "Mailbox configuration storage unavailable")
+	}
+	if !available(id, all) {
 		return nil, rpcError(-32601, "Mail events are unavailable for this principal")
 	}
 	if method == "events/list" {
@@ -124,7 +152,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		return nil, rpcError(-32602, err.Error())
 	}
 	var accounts []mail.Account
-	for _, a := range s.Accounts {
+	for _, a := range all {
 		if _, ok := a.Access[id.Principal]; ok && (p.Arguments.Account == "" || p.Arguments.Account == a.ID) {
 			accounts = append(accounts, a)
 		}
@@ -224,6 +252,14 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		}
 		var targets []postgres.Baseline
 		for _, a := range accounts {
+			a, ok, err := s.account(ctx, tx, id.Principal, a.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				problem = rpcError(-32602, "Account is unavailable")
+				return nil
+			}
 			t := postgres.Target{Account: a.ID, Folder: p.Arguments.Folder}
 			if existing[t] {
 				continue
@@ -282,7 +318,10 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		_, authorized := s.account(d.Principal, d.Account)
+		_, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
+		if err != nil {
+			return err
+		}
 		if !active || !authorized || time.Now().After(d.Expires) || time.Since(d.Created) > 24*time.Hour {
 			s.Dropped.Add(1)
 			return s.Store.Finish(ctx, tx, d, 0)

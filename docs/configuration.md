@@ -10,7 +10,9 @@
 | `MAIL_MCP_OAUTH_ISSUER`, `MAIL_MCP_OAUTH_RESOURCE` | HTTPS issuer and exact MCP resource accepted from the sidecar's grant view. Required with the gateway key. |
 | `MAIL_MCP_DATABASE_URL` | PostgreSQL URL used for all backend durable state. Required with the OAuth gateway, mailbox OAuth, events, organize, or send. Use TLS and certificate verification across networks. |
 | `MAIL_MCP_EVENT_KEY` | Required for events. Base64 encoding of a random 32-byte database encryption key. Keep it stable across replicas. |
-| `MAIL_MCP_PROVIDER_KEY` | Required for Gmail or Outlook.com OAuth. Base64 encoding of a separate random 32-byte key for encrypted provider credentials. Keep it stable across operator authorization and replicas. |
+| `MAIL_MCP_PROVIDER_KEY` | Required for mailbox OAuth or the web console. Base64 encoding of a stable 32-byte key for encrypted mailbox settings and provider credentials. |
+| `MAIL_MCP_ADMIN_ORIGIN` | Enables PostgreSQL-managed mailboxes and the optional admin console. Use the exact HTTPS origin, or `http://localhost:8082` for local admin access. |
+| `MAIL_MCP_ADMIN_LISTEN` | `127.0.0.1:8082`. An explicit non-loopback bind requires an HTTPS admin origin and a private TLS terminator. |
 | `MAIL_MCP_EVENTS` | `false`. Requires durable state and authenticated access. |
 | `MAIL_MCP_EVENT_SOURCE` | `auto`, `imap-idle`, or `eas`. Auto tries IDLE and can switch to configured EAS after unsupported IDLE or repeated errors. |
 | `MAIL_MCP_POLLING_FALLBACK` | `false`. Explicitly permits a watcher to use indexed IMAP polling after push setup fails. Logs identify polling. |

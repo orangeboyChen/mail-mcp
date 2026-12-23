@@ -7,3 +7,10 @@
 !internal/**
 **/*_test.go
 **/*_mock.go
+!web/
+!web/admin/
+!web/admin/**
+web/admin/node_modules
+internal/admin/assets/app.js
+internal/admin/assets/index.html
+internal/admin/assets/styles.css

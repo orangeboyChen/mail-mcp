@@ -48,7 +48,10 @@ func (c connection) close() {
 	_ = c.client.Close()
 }
 
-type login struct{ account, server, user, password string }
+type login struct {
+	account, server, user, password string
+	oauth                           mail.OAuthClient
+}
 
 type pooled struct {
 	connection
@@ -175,7 +178,7 @@ func (a *Adapter) run(ctx context.Context, account mail.Account, f func(*imapcli
 			<-a.tools
 		}
 	}()
-	identity := login{account.ID, account.IMAP, account.User, account.Password}
+	identity := login{account.ID, account.IMAP, account.User, account.Password, account.OAuth}
 	session := a.take(identity)
 	if session.client == nil {
 		var err error

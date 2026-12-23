@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +87,11 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, w postgres.Watch, last
 		return err
 	}
 	for _, sub := range subs {
-		if _, ok := s.account(sub.Principal, w.Account); !ok {
+		_, ok, err := s.account(ctx, tx, sub.Principal, w.Account)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			continue
 		}
 		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity)
@@ -148,8 +153,9 @@ func (f Filter) match(m mail.Message) bool {
 }
 
 type worker struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	account mail.Account
 }
 
 func (s *Service) Run(ctx context.Context) {
@@ -172,17 +178,17 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		active := map[postgres.Target]mail.Account{}
 		for _, t := range targets {
-			a, ok := s.account(t.Principal, t.Account)
-			if !ok {
+			a, ok, err := s.account(ctx, s.Store.Pool, t.Principal, t.Account)
+			if err != nil || !ok {
 				continue
 			}
-			ok, err := s.Store.Active(ctx, t.Identity)
+			ok, err = s.Store.Active(ctx, t.Identity)
 			if err == nil && ok {
 				active[t.Target] = a
 			}
 		}
 		for target, w := range workers {
-			if _, ok := active[target]; !ok {
+			if a, ok := active[target]; !ok || !reflect.DeepEqual(a, w.account) {
 				w.cancel()
 			}
 			select {
@@ -199,7 +205,7 @@ func (s *Service) Run(ctx context.Context) {
 				continue
 			}
 			child, cancel := context.WithCancel(ctx)
-			w := worker{cancel, make(chan struct{})}
+			w := worker{cancel, make(chan struct{}), a}
 			workers[target] = w
 			go func() {
 				defer close(w.done)

@@ -18,7 +18,9 @@ func TestMockPermissionAndReadOnlyServices(t *testing.T) {
 	adapter := NewMockMailbox(ctrl)
 	a := mail.Account{ID: "qq", Access: map[string]mail.Permissions{"local:owner": {}}}
 	s := Service{Accounts: []mail.Account{a, {ID: "other", Access: map[string]mail.Permissions{"other": {}}}}, Mailbox: adapter}
-	g.Expect(s.List(ctx)).To(HaveLen(1))
+	listed, listErr := s.List(ctx)
+	g.Expect(listErr).NotTo(HaveOccurred())
+	g.Expect(listed).To(HaveLen(1))
 	loc := mail.Location{Account: "qq", Folder: "INBOX", Epoch: 2, UID: 4}
 	account, actual, err := s.Location(ctx, loc.ID())
 	g.Expect(err).NotTo(HaveOccurred())

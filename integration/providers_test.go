@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -399,4 +400,126 @@ func TestOAuthWatcherReconnectsBeforeTokenExpiry(t *testing.T) {
 	start := time.Now()
 	g.Expect(l.Wait(ctx)).To(MatchError(mail.ErrUnavailable))
 	g.Expect(time.Since(start)).To(BeNumerically("<", 1500*time.Millisecond))
+}
+
+func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
+	g := NewWithT(t)
+	store := db(t, true)
+	ctx := t.Context()
+	adapter, account, mailbox := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
+	dir, err := postgres.NewDirectory(store, make([]byte, 32))
+	g.Expect(err).NotTo(HaveOccurred())
+	// Import once and never restore a deleted or edited account from its seed.
+	g.Expect(dir.Import(ctx, []mail.Account{account})).To(Succeed())
+	g.Expect(dir.Import(ctx, []mail.Account{{ID: "ignore-later-seed"}})).To(Succeed())
+	all, err := dir.Active(ctx, store.Pool)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(all).To(HaveLen(1))
+	rec, err := dir.Get(ctx, store.Pool, account.ID, true)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	fake := &receiver{initial: []byte("0123456789 managed mailbox callback")}
+	hook := httptest.NewTLSServer(fake)
+	defer hook.Close()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e := &events.Service{Store: store, Directory: dir, IMAP: adapter, Idle: adapter, Strategy: "imap-idle", MaxWatchers: 2,
+		Client: hook.Client(), Log: log}
+	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
+	h := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: store}, log))
+	id := gateway.Identity{Principal: principal, Grant: grant}
+	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+	call := func(method string, params map[string]any) map[string]json.RawMessage {
+		params["_meta"] = meta
+		return rpc(t, h.Client(), h.URL+"/mcp", method, params, true)
+	}
+	discover := func() string { return string(call("server/discover", map[string]any{})["result"]) }
+	g.Expect(discover()).To(ContainSubstring(`"events":{}`))
+	list := func() string {
+		got := call("tools/call", map[string]any{"name": "list_accounts", "arguments": map[string]string{}})
+		return string(got["result"])
+	}
+	g.Expect(list()).To(ContainSubstring(account.Address))
+	sub := map[string]any{"name": events.Name, "delivery": map[string]string{"mode": "webhook", "url": hook.URL,
+		"secret": "whsec_" + base64.StdEncoding.EncodeToString(fake.initial)}}
+	before := call("events/subscribe", sub)
+	g.Expect(before["result"]).NotTo(BeNil(), string(before["error"]))
+	target := postgres.Target{Account: account.ID, Folder: "INBOX"}
+	reconcile := func() {
+		lease, ok, err := store.Lease(ctx, target, "fixture", time.Minute)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ok).To(BeTrue())
+		g.Expect(e.Reconcile(ctx, lease, account)).To(Succeed())
+		store.Release(ctx, lease)
+	}
+	inbound(t, mailbox, "INBOX", "waiting", "Queued before disable")
+	reconcile()
+	_, queue, _, err := store.QueueStats(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(queue).To(Equal(1))
+	rec, err = dir.Update(ctx, account, rec.Version, false)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(list()).NotTo(ContainSubstring(account.Address))
+	owner := gateway.WithIdentity(ctx, id)
+	_, _, err = svc.Account(owner, account.ID)
+	g.Expect(err).To(MatchError(postgres.ErrMailboxMissing))
+	g.Expect(discover()).NotTo(ContainSubstring(`"events":{}`))
+	_, queue, _, err = store.QueueStats(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(queue).To(BeZero())
+	targets, err := store.Targets(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(targets).To(BeEmpty())
+	inbound(t, mailbox, "INBOX", "disabled", "Disabled interval")
+	rec, err = dir.Update(ctx, account, rec.Version, true)
+	g.Expect(err).NotTo(HaveOccurred())
+	refreshed := call("events/subscribe", sub)
+	g.Expect(refreshed["result"]).NotTo(BeNil(), string(refreshed["error"]))
+	inbound(t, mailbox, "INBOX", "restored", "First fresh arrival")
+	reconcile()
+	worked, err := e.Deliver(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(worked).To(BeTrue())
+	_, received := fake.snapshot()
+	g.Expect(received).To(HaveLen(1))
+	runCtx, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); e.Run(runCtx) }()
+	t.Cleanup(func() { stop(); <-stopped })
+	g.Eventually(e.Watchers.Load).WithTimeout(5 * time.Second).Should(Equal(int64(1)))
+	g.Expect(dir.Delete(ctx, account.ID, rec.Version)).To(Succeed())
+	g.Expect(list()).NotTo(ContainSubstring(account.Address))
+	g.Eventually(e.Watchers.Load).WithTimeout(5 * time.Second).Should(BeZero())
+}
+
+func TestManagedVaultRejectsGrantsForDeletedMailbox(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	store := db(t, false)
+	v, err := postgres.NewProviderVault(store, make([]byte, 32))
+	g.Expect(err).NotTo(HaveOccurred())
+	v.Managed = true
+	dir, err := postgres.NewDirectory(store, make([]byte, 32))
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = postgres.NewDirectory(store, nil)
+	g.Expect(err).To(MatchError(postgres.ErrMailboxStorage))
+	// An existing credential can be attached when a pre-administration
+	// deployment imports its mailbox configuration.
+	_, err = store.Pool.Exec(ctx, "INSERT INTO mail_mcp_provider_tokens(account_key,credential) VALUES('legacy',$1)", []byte{1})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(v.Update(ctx, "missing", "key", func([]byte) ([]byte, error) { return []byte("should not store"), nil })).To(MatchError(postgres.ErrProviderStore))
+	account := mail.Account{ID: "deletable", Provider: "outlook", OAuth: mail.OAuthClient{ID: "synthetic"}}
+	rec, err := dir.Create(ctx, account, true)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(v.Update(ctx, account.ID, "existing", func([]byte) ([]byte, error) { return []byte("encrypted fixture"), nil })).To(Succeed())
+	_, err = store.Pool.Exec(ctx, "UPDATE mail_mcp_provider_tokens SET mailbox_id='' WHERE account_key='existing'")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(v.Update(ctx, account.ID, "existing", func(data []byte) ([]byte, error) {
+		g.Expect(string(data)).To(Equal("encrypted fixture"))
+		return nil, nil
+	})).To(Succeed())
+	g.Expect(dir.Delete(ctx, account.ID, rec.Version)).To(Succeed())
+	linked, err := v.Linked(ctx, "existing")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(linked).To(BeFalse())
+	g.Expect(v.Update(ctx, account.ID, "existing", func([]byte) ([]byte, error) { return []byte("stale exchange"), nil })).To(MatchError(postgres.ErrProviderStore))
 }

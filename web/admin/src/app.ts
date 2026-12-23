@@ -1,0 +1,314 @@
+type Provider = "qq" | "gmail" | "outlook" | "generic";
+type Permissions = { organize?: boolean; send?: boolean };
+type Mailbox = {
+  id: string;
+  address: string;
+  provider: Provider;
+  user?: string;
+  enabled: boolean;
+  version: number;
+  configured: boolean;
+  linked: boolean;
+  oauth_client_id?: string;
+  imap?: string;
+  smtp?: string;
+  smtp_tls?: string;
+  event_source?: string;
+  drafts?: string;
+  trash?: string;
+  eas_url?: string;
+  eas_user?: string;
+  eas_version?: string;
+  access: Record<string, Permissions>;
+};
+
+const labels: Record<Provider, string> = {
+  qq: "QQ Mail",
+  gmail: "Gmail",
+  outlook: "Outlook.com",
+  generic: "Custom IMAP",
+};
+
+const node = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const app = node("app");
+let accounts: Mailbox[] = [];
+let selected: string | undefined;
+let creating = false;
+
+const escape = (value: string | undefined): string => (value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[char] ?? char);
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function api<T>(path: string, method = "GET", data?: unknown): Promise<T> {
+  const response = await fetch("/admin/api" + path, {
+    method,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(data ?? {}),
+  });
+  if (response.status === 204) return undefined as T;
+  const payload = await response.json();
+  if (!response.ok) throw new RequestError(response.status, payload.error ?? "The request failed.");
+  return payload as T;
+}
+
+function notify(message: string, error = false) {
+  const output = node("feedback");
+  output.textContent = message;
+  output.classList.toggle("error", error);
+  output.hidden = false;
+  node("announcement").textContent = message;
+}
+
+async function action(button: HTMLButtonElement, run: () => Promise<void>) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 401 && button.id !== "passkey") {
+      await load();
+      return;
+    }
+    notify(error instanceof Error ? error.message : "Try again.", true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function passkey(register: boolean, token = "") {
+  if (!globalThis.PublicKeyCredential) throw new Error("Open the admin page on HTTPS or localhost in a browser that supports Passkeys.");
+  const path = "/passkeys/" + (register ? "register" : "login");
+  const options = await api<{ publicKey: PublicKeyCredentialCreationOptionsJSON & PublicKeyCredentialRequestOptionsJSON }>(
+    path + "/begin", "POST", { setup_token: token },
+  );
+  const credential = register
+    ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey) })
+    : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey) });
+  if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey verification was cancelled.");
+  await api(path + "/finish", "POST", credential.toJSON());
+  await load();
+}
+
+function signIn(registered: boolean) {
+  node("session-actions").hidden = true;
+  app.innerHTML = `<section class="auth-sheet"><h1>${registered ? "Sign in" : "Set up Mail MCP"}</h1>
+    <p>${registered ? "Use your Passkey to manage the connected mailboxes." : "Enter the one-time setup token from your server, then create an administrator Passkey."}</p>
+    <form id="sign-in-form">${registered ? "" : field("Setup token", "setup", "", { type: "password", required: true })}
+      <button id="passkey" class="primary">${registered ? "Sign in with Passkey" : "Create Passkey"}</button></form>
+    <p id="feedback" class="feedback" role="status" hidden></p></section>`;
+  node<HTMLFormElement>("sign-in-form").onsubmit = (event) => {
+    event.preventDefault();
+    const token = registered ? "" : node<HTMLInputElement>("setup").value.trim();
+    void action(node<HTMLButtonElement>("passkey"), () => passkey(!registered, token));
+  };
+}
+
+function field(label: string, id: string, value?: string, options: {
+  type?: string; placeholder?: string; disabled?: boolean; required?: boolean; repeated?: boolean;
+} = {}) {
+  return `<label class="field"><span>${escape(label)}</span><input ${options.repeated ? "" : `id="${id}"`} name="${id}" type="${options.type ?? "text"}" value="${escape(value)}"
+    placeholder="${escape(options.placeholder)}" ${options.disabled ? "disabled" : ""} ${options.required ? "required" : ""} autocomplete="off"></label>`;
+}
+
+function selectField(label: string, id: string, value: string | undefined, choices: Record<string, string>, disabled = false) {
+  return `<label class="field"><span>${escape(label)}</span><select id="${id}" name="${id}" ${disabled ? "disabled" : ""}>${Object.entries(choices)
+    .map(([key, title]) => `<option value="${escape(key)}" ${value === key ? "selected" : ""}>${escape(title)}</option>`).join("")}</select></label>`;
+}
+
+function state(a: Mailbox) {
+  if (!a.enabled) return { title: "Disabled", tone: "offline" };
+  if (a.oauth_client_id && !a.linked) return { title: "Needs authorization", tone: "pending" };
+  return { title: a.linked ? "Authorized" : "Enabled", tone: "ready" };
+}
+
+function row(a: Mailbox) {
+  const status = state(a);
+  return `<li><button type="button" class="account-row" data-mailbox="${escape(a.id)}" aria-current="${selected === a.id && !creating}">
+    <span class="provider-mark provider-${escape(a.provider)}" aria-hidden="true">${labels[a.provider].charAt(0)}</span>
+    <span><strong>${escape(a.address)}</strong><small>${labels[a.provider]}</small></span>
+    <span class="status-light ${status.tone}" title="${status.title}" aria-label="${status.title}"></span>
+  </button></li>`;
+}
+
+function principal(name: string, permissions: Permissions) {
+  return `<div class="access-row">${field("Principal", "principal", name, { required: true, placeholder: "local:admin", repeated: true })}
+    <label class="check"><input name="organize" type="checkbox" ${permissions.organize ? "checked" : ""}> Organize</label>
+    <label class="check"><input name="send" type="checkbox" ${permissions.send ? "checked" : ""}> Send</label>
+    <button class="remove-access" type="button" aria-label="Remove principal">×</button></div>`;
+}
+
+function editor(a?: Mailbox) {
+  if (!a && !creating) return `<section class="sheet"><p class="notice">Add a mailbox to give your MCP clients access to it.</p></section>`;
+  const status = a ? state(a) : undefined;
+  return `<section class="sheet">
+    <header class="sheet-header"><div><h2>${a ? escape(a.address) : "Add mailbox"}</h2><p>${a ? escape(a.id) : "Choose a provider and set who can access this mailbox."}</p></div>
+      ${status ? `<span class="state-tag ${status.tone}">${status.title}</span>` : ""}</header>
+    <p id="feedback" class="feedback" role="status" hidden></p>
+    <form id="mailbox-form" class="account-form">
+      <section class="form-section"><h3>Account</h3><div class="field-grid">
+        ${selectField("Provider", "provider", a?.provider ?? "qq", labels, !!a)}
+        ${field("Mailbox ID", "account-id", a?.id, { required: true, disabled: !!a, placeholder: "personal-mail" })}
+        ${field("Email address", "address", a?.address, { type: "email", required: true, disabled: !!a })}
+        ${field("Login username", "username", a?.user, { placeholder: "Defaults to email address", disabled: !!a })}
+        <label class="check field-full"><input id="enabled" type="checkbox" ${a?.enabled !== false ? "checked" : ""}> Enable mailbox</label>
+      </div></section>
+      <section class="form-section"><div class="credentials"><h3>Mail provider sign-in</h3>
+        ${a?.oauth_client_id ? '<button type="button" class="inline-button" id="authorize">Authorize mailbox</button>' : ""}
+      </div><div class="field-grid" id="credentials"></div></section>
+      <section class="form-section"><h3>MCP access</h3>
+        <div id="principals">${Object.entries(a?.access ?? { "local:admin": {} }).map(([name, permissions]) => principal(name, permissions)).join("")}</div>
+        <button id="add-principal" class="inline-button" type="button">+ Add principal</button>
+      </section>
+      <details class="form-section"><summary>Server and folder settings</summary>
+        <div class="field-grid">
+          ${field("IMAP address", "imap", a?.imap, { disabled: !!a })}${field("SMTP address", "smtp", a?.smtp)}
+          ${selectField("SMTP security", "smtp-tls", a?.smtp_tls, { "": "Provider default", implicit: "Implicit TLS", starttls: "STARTTLS" })}
+          ${selectField("Event source", "event-source", a?.event_source, { "": "Service default", auto: "Auto", "imap-idle": "IMAP IDLE", eas: "ActiveSync" })}
+          ${field("Drafts folder", "drafts", a?.drafts)}${field("Trash folder", "trash", a?.trash)}
+          ${field("ActiveSync endpoint", "eas-url", a?.eas_url, { type: "url" })}${field("ActiveSync user", "eas-user", a?.eas_user)}
+          ${field("ActiveSync password", "eas-password", "", { type: "password" })}${field("ActiveSync version", "eas-version", a?.eas_version)}
+        </div>
+      </details>
+      <footer class="sheet-footer">
+        ${a ? '<button class="delete-link" id="delete-mailbox" type="button">Delete mailbox</button>' : "<span></span>"}
+        <div class="button-row">
+          ${a ? '<button class="secondary" id="check-mailbox" type="button">Test connection</button>' : '<button class="secondary" id="cancel-create" type="button">Cancel</button>'}
+          <button class="primary" id="save-mailbox" type="submit">${a ? "Save changes" : "Add mailbox"}</button>
+        </div>
+      </footer>
+    </form>
+  </section>`;
+}
+
+function credentials(provider: Provider, a?: Mailbox, mode = a?.oauth_client_id || provider === "outlook" || (!a && provider === "gmail") ? "oauth" : "password") {
+  const select = provider === "gmail" ? selectField("Sign-in method", "auth-mode", mode, { oauth: "Google OAuth", password: "Google app password" }) : "";
+  node("credentials").innerHTML = select + (mode === "oauth"
+    ? field("OAuth client ID", "oauth-client-id", a?.oauth_client_id, { required: true }) +
+      field("OAuth client secret", "oauth-client-secret", "", { type: "password", placeholder: a?.configured ? "Leave blank to keep saved secret" : "If required by your app" })
+    : field(provider === "qq" ? "Client authorization code" : "App password", "mail-password", "", { type: "password", required: !a?.configured, placeholder: a?.configured ? "Leave blank to keep saved credential" : "" }));
+  const picker = document.querySelector<HTMLSelectElement>("#auth-mode");
+  if (picker) picker.onchange = () => credentials(provider, a, picker.value);
+}
+
+function value(id: string) { return document.querySelector<HTMLInputElement>("#" + id)?.value.trim() ?? ""; }
+
+function inputAccount(a?: Mailbox) {
+  const access: Record<string, Permissions> = Object.create(null);
+  for (const row of document.querySelectorAll<HTMLElement>(".access-row")) {
+    const name = row.querySelector<HTMLInputElement>('[name="principal"]')!.value.trim();
+    if (!name || Object.hasOwn(access, name)) throw new Error("Enter a unique principal on each row.");
+    access[name] = {
+      organize: row.querySelector<HTMLInputElement>('[name="organize"]')!.checked,
+      send: row.querySelector<HTMLInputElement>('[name="send"]')!.checked,
+    };
+  }
+  const oauth = value("oauth-client-id");
+  return {
+    enabled: node<HTMLInputElement>("enabled").checked,
+    version: a?.version ?? 0,
+    account: {
+      id: value("account-id"), provider: value("provider"), address: value("address"), user: value("username"),
+      authorization_code: value("mail-password"),
+      oauth: oauth ? { client_id: oauth, client_secret: value("oauth-client-secret") } : {},
+      imap: value("imap"), smtp: value("smtp"), smtp_tls: value("smtp-tls"), event_source: value("event-source"),
+      drafts: value("drafts"), trash: value("trash"), eas_url: value("eas-url"), eas_user: value("eas-user"),
+      eas_password: value("eas-password"), eas_version: value("eas-version"), access,
+    },
+  };
+}
+
+function render() {
+  const a = creating ? undefined : accounts.find((entry) => entry.id === selected);
+  app.innerHTML = `<div class="page-heading"><h1>Mailboxes</h1><button class="primary" id="add-mailbox" type="button"><span class="add-icon" aria-hidden="true">+</span>Add mailbox</button></div>
+    <div class="workspace"><aside class="mailbox-list" aria-label="Configured mailboxes">
+      <div class="list-heading"><h2>Configured accounts</h2><span class="count">${accounts.length}</span></div>
+      ${accounts.length ? `<ul class="account-rows">${accounts.map(row).join("")}</ul>` : '<p class="notice">No mailboxes yet.</p>'}
+    </aside>${editor(a)}</div>`;
+  node("add-mailbox").onclick = () => { creating = true; render(); node("account-id").focus(); };
+  for (const item of document.querySelectorAll<HTMLButtonElement>("[data-mailbox]")) {
+    item.onclick = () => { selected = item.dataset.mailbox; creating = false; render(); };
+  }
+  const form = document.querySelector<HTMLFormElement>("#mailbox-form");
+  if (!form) return;
+  const provider = node<HTMLSelectElement>("provider");
+  credentials(provider.value as Provider, a);
+  provider.onchange = () => credentials(provider.value as Provider);
+  node("add-principal").onclick = () => node("principals").insertAdjacentHTML("beforeend", principal("", {}));
+  node("principals").onclick = (event) => {
+    if (event.target instanceof HTMLButtonElement && event.target.classList.contains("remove-access")) event.target.closest(".access-row")?.remove();
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void action(node<HTMLButtonElement>("save-mailbox"), async () => {
+      const payload = inputAccount(a);
+      const record = await api<Mailbox>(a ? "/mailboxes/" + encodeURIComponent(a.id) : "/mailboxes", a ? "PUT" : "POST", payload);
+      selected = record.id; creating = false; await refresh();
+      notify(a ? "Changes saved." : "Mailbox added.");
+    });
+  };
+  if (!a) {
+    node("cancel-create").onclick = () => { creating = false; render(); };
+    return;
+  }
+  const path = "/mailboxes/" + encodeURIComponent(a.id);
+  node<HTMLButtonElement>("check-mailbox").onclick = (event) => void action(event.currentTarget as HTMLButtonElement, async () => {
+    await api(path + "/check", "POST");
+    notify("IMAP connected.");
+  });
+  const authorize = document.querySelector<HTMLButtonElement>("#authorize");
+  if (authorize) authorize.onclick = () => void action(authorize, async () => {
+    const response = await api<{ url: string }>(path + "/authorize", "POST");
+    location.assign(response.url);
+  });
+  node("delete-mailbox").onclick = () => {
+    const dialog = node<HTMLDialogElement>("confirmation");
+    node("delete-description").textContent = "Remove " + a.address + " and its saved authorization from Mail MCP.";
+    dialog.returnValue = "";
+    dialog.showModal();
+    dialog.onclose = () => {
+      if (dialog.returnValue === "delete") void action(node<HTMLButtonElement>("delete-mailbox"), async () => {
+        await api(path, "DELETE", { version: a.version });
+        selected = undefined; await refresh();
+        node("announcement").textContent = "Mailbox deleted.";
+      });
+    };
+  };
+}
+
+async function refresh() {
+  accounts = (await api<{ mailboxes: Mailbox[] }>("/mailboxes")).mailboxes;
+  if (!accounts.some((a) => a.id === selected)) selected = accounts[0]?.id;
+  render();
+}
+
+async function load() {
+  const session = await api<{ registered: boolean; signed_in: boolean }>("/session");
+  if (!session.signed_in) return signIn(session.registered);
+  node("session-actions").hidden = false;
+  await refresh();
+  const query = new URLSearchParams(location.search);
+  if (query.has("mailbox")) {
+    const id = query.get("mailbox") ?? "";
+    if (accounts.some((a) => a.id === id)) { selected = id; render(); }
+    if (query.has("connected")) notify("Mailbox authorization saved.");
+    else if (query.has("authorization_error")) notify("Mailbox authorization failed. Check the provider settings and try again.", true);
+    history.replaceState({}, "", "/admin/");
+  }
+}
+
+const addKey = node<HTMLButtonElement>("add-key");
+addKey.onclick = () => void action(addKey, () => passkey(true));
+const signOut = node<HTMLButtonElement>("sign-out");
+signOut.onclick = () => void action(signOut, async () => {
+  await api("/logout", "POST"); selected = undefined; creating = false; await load();
+});
+load().catch((error: unknown) => {
+  app.textContent = error instanceof Error ? error.message : "Administration is unavailable.";
+});
+
+export {};

@@ -19,7 +19,7 @@ import (
 )
 
 type RPCEvents interface {
-	Available(gateway.Identity) bool
+	Available(context.Context, gateway.Identity) bool
 	Request(context.Context, gateway.Identity, string, json.RawMessage) (any, *events.RPCError)
 }
 
@@ -64,7 +64,7 @@ func HTTP(server *mcp.Server, event RPCEvents, auth gateway.Auth, log *slog.Logg
 			var result, caps map[string]json.RawMessage
 			if json.Unmarshal(body, &reply) == nil {
 				code = rpcCode(reply)
-				if event != nil && event.Available(id) && out.status == 200 && json.Unmarshal(reply["result"], &result) == nil &&
+				if event != nil && event.Available(r.Context(), id) && out.status == 200 && json.Unmarshal(reply["result"], &result) == nil &&
 					json.Unmarshal(result["capabilities"], &caps) == nil && caps != nil {
 					caps["events"] = json.RawMessage("{}")
 					result["capabilities"], _ = json.Marshal(caps)

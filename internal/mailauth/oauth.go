@@ -21,7 +21,7 @@ var (
 const RedirectURL = "http://localhost:53682/oauth/callback"
 
 type Vault interface {
-	Update(context.Context, string, func([]byte) ([]byte, error)) error
+	Update(context.Context, string, string, func([]byte) ([]byte, error)) error
 }
 
 type Manager struct {
@@ -85,7 +85,7 @@ func (m *Manager) Token(ctx context.Context, a mail.Account) (mail.AccessToken, 
 		return result, err
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, m.Client)
-	err = m.Vault.Update(ctx, key(a, cfg), func(data []byte) ([]byte, error) {
+	err = m.Vault.Update(ctx, a.ID, key(a, cfg), func(data []byte) ([]byte, error) {
 		var old oauth2.Token
 		if len(data) == 0 {
 			return nil, mail.ErrOAuthRequired
@@ -123,10 +123,15 @@ func valid(t *oauth2.Token) bool {
 // Exchange persists the initial grant only after the configured mailbox
 // authenticates successfully with it.
 func (m *Manager) Exchange(ctx context.Context, a mail.Account, code, verifier string, check func(context.Context, mail.AccessToken) error) error {
+	return m.ExchangeAt(ctx, a, code, verifier, RedirectURL, check)
+}
+
+func (m *Manager) ExchangeAt(ctx context.Context, a mail.Account, code, verifier, redirect string, check func(context.Context, mail.AccessToken) error) error {
 	cfg, err := Settings(a)
 	if err != nil {
 		return err
 	}
+	cfg.RedirectURL = redirect
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, m.Client)
 	t, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
@@ -138,5 +143,13 @@ func (m *Manager) Exchange(ctx context.Context, a mail.Account, code, verifier s
 	if err = check(ctx, mail.AccessToken{Value: t.AccessToken, Expiry: t.Expiry}); err != nil {
 		return err
 	}
-	return m.Vault.Update(ctx, key(a, cfg), func([]byte) ([]byte, error) { return json.Marshal(t) })
+	return m.Vault.Update(ctx, a.ID, key(a, cfg), func([]byte) ([]byte, error) { return json.Marshal(t) })
+}
+
+func GrantKey(a mail.Account) (string, error) {
+	cfg, err := Settings(a)
+	if err != nil {
+		return "", err
+	}
+	return key(a, cfg), nil
 }
