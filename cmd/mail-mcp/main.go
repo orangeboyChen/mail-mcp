@@ -32,12 +32,22 @@ import (
 func main() {
 	stdio := flag.Bool("stdio", false, "Serve MCP tools over standard input and output")
 	authorize := flag.String("authorize", "", "Authorize a configured Gmail or Outlook.com mailbox")
+	grantView := flag.Bool("install-grant-view", false, "Install the sidecar revocation view using the database owner connection")
 	setup := flag.Bool("admin-setup", false, "Issue a one-time token for the first administrator Passkey")
 	probe := flag.String("probe", "", "Check the loopback liveness or readiness endpoint")
 	flag.Parse()
 	if *probe != "" {
 		if err := probeLoopback(*probe); err != nil {
 			slog.Error("probe failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *grantView {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if url := os.Getenv("MAIL_MCP_DATABASE_URL"); url == "" || postgres.InstallGrantView(ctx, url) != nil {
+			slog.Error("could not install the sidecar grant view; check the connection, search path, and permissions")
 			os.Exit(1)
 		}
 		return
@@ -89,7 +99,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool) error {
 		if err != nil {
 			return err
 		}
-		defer store.Pool.Close()
+		defer store.Close()
 	}
 	var directory *postgres.Directory
 	if cfg.AdminOrigin != "" {
@@ -132,7 +142,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool) error {
 	if authorize != "" {
 		accounts := cfg.Accounts
 		if directory != nil {
-			rec, err := directory.Get(ctx, store.Pool, authorize, false)
+			rec, err := directory.Get(ctx, store.DB, authorize, false)
 			if err != nil {
 				return err
 			}
@@ -179,7 +189,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool) error {
 		if store != nil {
 			check, stop := context.WithTimeout(r.Context(), 2*time.Second)
 			defer stop()
-			if store.Pool.Ping(check) != nil {
+			if store.Ping(check) != nil {
 				http.Error(w, "PostgreSQL unavailable", 503)
 				return
 			}

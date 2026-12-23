@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,7 +18,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,7 +28,6 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
-	"github.com/jackc/pgx/v5"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
@@ -39,8 +36,10 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
+	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
+	"gorm.io/gorm"
 )
 
 const (
@@ -52,46 +51,37 @@ const (
 	resource   = issuer + "/mcp"
 )
 
+type fixtureGrant postgres.OAuthGrant
+
+func (fixtureGrant) TableName() string { return "token_families" }
+
+func newFixtureGrant(id string) fixtureGrant {
+	return fixtureGrant{ID: id, Subject: principal, Issuer: issuer, Resource: resource, ExpiresAt: time.Now().Add(time.Hour)}
+}
+
 func db(t *testing.T, oauth bool) *postgres.Store {
 	t.Helper()
 	g := NewWithT(t)
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration")
-	}
+	dbURL := testdb.New(t)
 	ctx := t.Context()
-	admin, err := pgx.Connect(ctx, dbURL)
-	g.Expect(err).NotTo(HaveOccurred())
-	name := "mail_mcp_" + strings.ToLower(rand.Text())
-	_, err = admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize())
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(func() {
-		c, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		_, err := admin.Exec(c, "DROP SCHEMA "+pgx.Identifier{name}.Sanitize()+" CASCADE")
-		g.Expect(err).NotTo(HaveOccurred())
-		_ = admin.Close(c)
-	})
-	u, err := url.Parse(dbURL)
-	g.Expect(err).NotTo(HaveOccurred())
-	q := u.Query()
-	q.Set("search_path", name)
-	u.RawQuery = q.Encode()
 	oauthIssuer, oauthResource := "", ""
 	if oauth {
 		oauthIssuer, oauthResource = issuer, resource
 	}
-	s, err := postgres.Open(ctx, u.String(), 12, bytes.Repeat([]byte{5}, 32), oauthIssuer, oauthResource, gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)})
+	s, err := postgres.Open(ctx, dbURL, 12, bytes.Repeat([]byte{5}, 32), oauthIssuer, oauthResource, gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)})
 	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(s.Pool.Close)
+	t.Cleanup(func() { _ = s.Close() })
 	if oauth {
-		_, err = s.Pool.Exec(ctx, `CREATE TABLE fake_grants(id text PRIMARY KEY,subject text,issuer text,resource text,expires_at timestamptz,revoked boolean);
-			CREATE VIEW mail_mcp_oauth_grants AS SELECT id,subject,issuer,resource,expires_at FROM fake_grants WHERE NOT revoked`)
-		g.Expect(err).NotTo(HaveOccurred())
-		_, err = s.Pool.Exec(ctx, `INSERT INTO fake_grants VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour',false)`, grant, principal, issuer, resource)
-		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(s.DB.WithContext(ctx).AutoMigrate(&fixtureGrant{})).To(Succeed())
+		row := newFixtureGrant(grant)
+		g.Expect(s.DB.WithContext(ctx).Create(&row).Error).To(Succeed())
+		g.Expect(postgres.InstallGrantView(ctx, dbURL)).To(Succeed())
 	}
 	return s
+}
+
+func revokeGrants(db *gorm.DB) error {
+	return db.Session(&gorm.Session{AllowGlobalUpdate: true}).Model(&fixtureGrant{}).Update("revoked", true).Error
 }
 
 func mockIMAP(t *testing.T, caps imap.CapSet, wrap ...func(imapserver.Session) imapserver.Session) (*imapmail.Adapter, mail.Account, *imapmemserver.User) {
@@ -378,7 +368,8 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(string(view["result"])).To(ContainSubstring("中文"))
 	rotated := subscribe(receiver.replacement, "incident", callback.URL+"/hook")
 	g.Expect(string(rotated["result"])).To(ContainSubstring(result.ID))
-	_, err = store.Pool.Exec(t.Context(), "UPDATE mail_mcp_outbox SET next_attempt=clock_timestamp()-interval '1 second'")
+	err = store.DB.WithContext(t.Context()).Session(&gorm.Session{AllowGlobalUpdate: true}).
+		Table("mail_mcp_outbox").Update("next_attempt", time.Now().Add(-time.Second)).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	restarted := makeEvents()
 	ok, err := restarted.Deliver(t.Context())
@@ -424,7 +415,7 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(leased).To(BeTrue())
 	g.Expect(restarted.Reconcile(t.Context(), w, account)).To(Succeed())
-	_, err = store.Pool.Exec(t.Context(), "UPDATE fake_grants SET revoked=true")
+	err = revokeGrants(store.DB.WithContext(t.Context()))
 	g.Expect(err).NotTo(HaveOccurred())
 	ok, err = restarted.Deliver(t.Context())
 	g.Expect(err).NotTo(HaveOccurred())
@@ -1018,7 +1009,7 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	w, ok, err := s.Lease(ctx, target, "owner", time.Minute)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeTrue())
-	g.Expect(s.Checkpoint(ctx, w, func(pgx.Tx) (uint32, uint32, error) { return 0, 0, errors.New("abort before queue") })).To(MatchError("abort before queue"))
+	g.Expect(s.Checkpoint(ctx, w, func(*gorm.DB) (uint32, uint32, error) { return 0, 0, errors.New("abort before queue") })).To(MatchError("abort before queue"))
 	suppressed, err := s.Suppressed(ctx, nil, "qq", "")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(suppressed).To(BeFalse())
@@ -1031,7 +1022,7 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	g.Expect(err).To(MatchError(ContainSubstring("already used")))
 	_, _, err = s.Claim(ctx, id, "qq", "invalid", digest[:])
 	g.Expect(err).To(HaveOccurred())
-	s.Pool.Close()
+	s.Close()
 	_, err = s.Targets(ctx)
 	g.Expect(err).To(HaveOccurred())
 	_, err = s.Deliver(ctx, nil)
@@ -1110,7 +1101,8 @@ func TestSubscriptionExpirationAndFailingBaseline(t *testing.T) {
 	g.Expect(ok).To(BeTrue())
 	g.Expect(e.Reconcile(ctx, w, account)).To(Succeed())
 	s.Release(ctx, w)
-	_, err = s.Pool.Exec(ctx, "UPDATE mail_mcp_subscriptions SET expires=clock_timestamp()-interval '1 second'")
+	err = s.DB.WithContext(ctx).Session(&gorm.Session{AllowGlobalUpdate: true}).
+		Model(&postgres.Subscription{}).Update("expires", time.Now().Add(-time.Second)).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	ok, err = e.Deliver(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -1209,9 +1201,10 @@ func TestRenewedOAuthGrantResetsOldSubscription(t *testing.T) {
 	_, pending, _, err := s.QueueStats(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(pending).To(Equal(1))
-	_, err = s.Pool.Exec(ctx, "UPDATE fake_grants SET revoked=true")
+	err = revokeGrants(s.DB.WithContext(ctx))
 	g.Expect(err).NotTo(HaveOccurred())
-	_, err = s.Pool.Exec(ctx, `INSERT INTO fake_grants VALUES('new-oauth-grant',$1,$2,$3,clock_timestamp()+interval '1 hour',false)`, principal, issuer, resource)
+	newGrant := newFixtureGrant("new-oauth-grant")
+	err = s.DB.WithContext(ctx).Create(&newGrant).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	current, problem := e.Request(ctx, gateway.Identity{Principal: principal, Grant: "new-oauth-grant"}, "events/subscribe", params)
 	g.Expect(problem).To(BeNil())
@@ -1231,7 +1224,7 @@ func TestMetricsFailureAndBoundedIMAPReuse(t *testing.T) {
 	s := db(t, false)
 	e := &events.Service{Store: s}
 	g.Expect(transport.Metrics(ctx, failedWriter{}, e)).To(MatchError("synthetic write failure"))
-	s.Pool.Close()
+	s.Close()
 	g.Expect(transport.Metrics(ctx, io.Discard, e)).To(HaveOccurred())
 
 	a, first, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})

@@ -87,7 +87,7 @@ func TestWatcherCapacityAdmissionAcrossReplicas(t *testing.T) {
 	g.Expect(request(a, oauth, "events/subscribe", winner.account, "")).To(BeNil())
 	g.Expect(request(a, oauth, "events/unsubscribe", winner.account, "")).To(BeNil())
 	overLimit(request(b, direct, "events/subscribe", loser.account, ""))
-	_, err = store.Pool.Exec(ctx, "UPDATE fake_grants SET revoked=true WHERE id=$1", grant)
+	err = store.DB.WithContext(ctx).Model(&fixtureGrant{}).Where(postgres.Eq("id", grant)).Update("revoked", true).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(request(b, direct, "events/subscribe", loser.account, "")).To(BeNil())
 }

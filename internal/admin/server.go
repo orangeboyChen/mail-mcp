@@ -14,10 +14,10 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"gorm.io/gorm"
 )
 
 //go:embed assets/*
@@ -30,7 +30,7 @@ type mailboxCheck interface {
 }
 
 type Server struct {
-	pool         *pgxpool.Pool
+	db           *gorm.DB
 	directory    *postgres.Directory
 	imap         mailboxCheck
 	oauth        *mailauth.Manager
@@ -58,7 +58,7 @@ func New(origin string, store *postgres.Store, directory *postgres.Directory, im
 	if err != nil {
 		return nil, errors.New("cannot configure the administration Passkey origin")
 	}
-	return &Server{pool: store.Pool, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine,
+	return &Server{db: store.DB, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine,
 		host: host, origin: origin, secure: u.Scheme == "https"}, nil
 }
 
@@ -156,5 +156,5 @@ func (s *Server) signedIn(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) check(ctx context.Context, id string) (postgres.MailboxRecord, error) {
-	return s.directory.Get(ctx, s.pool, id, false)
+	return s.directory.Get(ctx, s.db, id, false)
 }

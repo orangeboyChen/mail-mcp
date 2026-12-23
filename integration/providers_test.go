@@ -33,6 +33,7 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
+	pgdriver "gorm.io/driver/postgres"
 )
 
 type imapOAuth struct {
@@ -342,9 +343,9 @@ func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 	a := mail.Account{ID: "test-oauth", User: "test@example.invalid", Address: "test@example.invalid", Provider: mail.ProviderGmail,
 		OAuth: mail.OAuthClient{ID: "client-gmail"}, SMTPTLS: mail.SMTPStartTLS}
 	g.Expect(s.Exchange(ctx, a, "code", "verifier", func(context.Context, mail.AccessToken) error { return nil })).To(Succeed())
-	other, err := postgres.Open(ctx, store.Pool.Config().ConnString(), 4, nil, "", "", gateway.Identity{})
+	other, err := postgres.Open(ctx, store.DB.Dialector.(*pgdriver.Dialector).DSN, 4, nil, "", "", gateway.Identity{})
 	g.Expect(err).NotTo(HaveOccurred())
-	defer other.Pool.Close()
+	defer other.Close()
 	vaultReplica, err := postgres.NewProviderVault(other, key)
 	g.Expect(err).NotTo(HaveOccurred())
 	replica := mailauth.New(vaultReplica, time.Second)
@@ -367,9 +368,9 @@ func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 		g.Expect(value).To(Equal("client-gmail-new"))
 	}
 	g.Expect(r.refresh.Load()).To(Equal(int64(1)))
-	var raw []byte
-	g.Expect(store.Pool.QueryRow(ctx, "SELECT credential FROM mail_mcp_provider_tokens").Scan(&raw)).To(Succeed())
-	g.Expect(string(raw)).NotTo(ContainSubstring("client-gmail"))
+	var raw struct{ Credential []byte }
+	g.Expect(store.DB.WithContext(ctx).Table("mail_mcp_provider_tokens").Select("credential").Take(&raw).Error).To(Succeed())
+	g.Expect(string(raw.Credential)).NotTo(ContainSubstring("client-gmail"))
 
 	_, err = postgres.NewProviderVault(store, nil)
 	g.Expect(err).To(MatchError(postgres.ErrProviderStore))
@@ -379,7 +380,7 @@ func TestLockedTokenRefreshAndNoPlaintextSMTPAuthentication(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	_, err = mailauth.New(wrongVault, time.Second).Token(ctx, a)
 	g.Expect(err).To(MatchError(postgres.ErrProviderStore))
-	other.Pool.Close()
+	other.Close()
 	_, err = replica.Token(ctx, a)
 	g.Expect(err).To(MatchError(postgres.ErrProviderStore))
 
@@ -444,10 +445,10 @@ func TestManagedMailboxChangesReachMCPAndActiveEvents(t *testing.T) {
 	// Import once and never restore a deleted or edited account from its seed.
 	g.Expect(dir.Import(ctx, []mail.Account{account})).To(Succeed())
 	g.Expect(dir.Import(ctx, []mail.Account{{ID: "ignore-later-seed"}})).To(Succeed())
-	all, err := dir.Active(ctx, store.Pool)
+	all, err := dir.Active(ctx, store.DB)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(all).To(HaveLen(1))
-	rec, err := dir.Get(ctx, store.Pool, account.ID, true)
+	rec, err := dir.Get(ctx, store.DB, account.ID, true)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	fake := &receiver{initial: []byte("0123456789 managed mailbox callback")}
@@ -536,14 +537,15 @@ func TestManagedVaultRejectsGrantsForDeletedMailbox(t *testing.T) {
 	g.Expect(err).To(MatchError(postgres.ErrMailboxStorage))
 	// An existing credential can be attached when a pre-administration
 	// deployment imports its mailbox configuration.
-	_, err = store.Pool.Exec(ctx, "INSERT INTO mail_mcp_provider_tokens(account_key,credential) VALUES('legacy',$1)", []byte{1})
+	err = store.DB.WithContext(ctx).Table("mail_mcp_provider_tokens").
+		Create(map[string]any{"account_key": "legacy", "credential": []byte{1}}).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(v.Update(ctx, "missing", "key", func([]byte) ([]byte, error) { return []byte("should not store"), nil })).To(MatchError(postgres.ErrProviderStore))
 	account := mail.Account{ID: "deletable", Provider: "outlook", OAuth: mail.OAuthClient{ID: "synthetic"}}
 	rec, err := dir.Create(ctx, account, true)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(v.Update(ctx, account.ID, "existing", func([]byte) ([]byte, error) { return []byte("encrypted fixture"), nil })).To(Succeed())
-	_, err = store.Pool.Exec(ctx, "UPDATE mail_mcp_provider_tokens SET mailbox_id='' WHERE account_key='existing'")
+	err = store.DB.WithContext(ctx).Table("mail_mcp_provider_tokens").Where(postgres.Eq("account_key", "existing")).Update("mailbox_id", "").Error
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(v.Update(ctx, account.ID, "existing", func(data []byte) ([]byte, error) {
 		g.Expect(string(data)).To(Equal("encrypted fixture"))

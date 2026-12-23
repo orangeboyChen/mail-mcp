@@ -7,14 +7,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"gorm.io/gorm"
 )
 
 var errBaseline = errors.New("could not establish the mailbox UID baseline")
 
-func (s *Service) baseline(ctx context.Context, tx pgx.Tx, a mail.Account, t postgres.Target) (postgres.Baseline, error) {
+func (s *Service) baseline(ctx context.Context, tx *gorm.DB, a mail.Account, t postgres.Target) (postgres.Baseline, error) {
 	if err := s.Store.LockTarget(ctx, tx, t); err != nil {
 		return postgres.Baseline{}, err
 	}
@@ -73,12 +73,12 @@ func (s *Service) syncScopes(ctx context.Context) error {
 }
 
 func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) error {
-	return s.Store.SubscriptionTx(ctx, id, func(tx pgx.Tx) error {
+	return s.Store.SubscriptionTx(ctx, id, func(tx *gorm.DB) error {
 		sub, err := s.Store.Subscription(ctx, tx, id)
 		if err != nil || sub.ID == "" || !sub.Expires.After(time.Now()) {
 			return err
 		}
-		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity)
+		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
 		if err != nil || !active {
 			return err
 		}

@@ -35,7 +35,7 @@ type AccountInfo struct {
 
 func (s *Service) currentAccounts(ctx context.Context) ([]domain.Account, error) {
 	if s.Directory != nil {
-		return s.Directory.Active(ctx, s.Store.Pool)
+		return s.Directory.Active(ctx, s.Store.DB)
 	}
 	return s.Accounts, nil
 }
@@ -59,7 +59,7 @@ func (s *Service) Account(ctx context.Context, id string) (domain.Account, domai
 	principal := gateway.From(ctx).Principal
 	accounts := s.Accounts
 	if s.Directory != nil {
-		rec, err := s.Directory.Get(ctx, s.Store.Pool, id, true)
+		rec, err := s.Directory.Get(ctx, s.Store.DB, id, true)
 		if err != nil {
 			return domain.Account{}, domain.Permissions{}, err
 		}

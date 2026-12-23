@@ -16,19 +16,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/jackc/pgx/v5"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/config"
 	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"github.com/orangeboyChen/mail-mcp/internal/testdb"
+	"gorm.io/gorm"
 )
 
 const testOrigin = "https://admin.mail.example.invalid"
@@ -57,30 +57,9 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func adminFixture(t *testing.T) (*Server, *postgres.Store, *checkStub) {
 	t.Helper()
 	g := NewWithT(t)
-	raw := os.Getenv("TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("TEST_DATABASE_URL is required for the admin tests")
-	}
-	u, err := url.Parse(raw)
+	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil, "", "", gateway.Identity{})
 	g.Expect(err).NotTo(HaveOccurred())
-	conn, err := pgx.Connect(t.Context(), raw)
-	g.Expect(err).NotTo(HaveOccurred())
-	name := "admin_" + strings.ToLower(rand.Text())
-	_, err = conn.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize())
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := conn.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{name}.Sanitize()+" CASCADE")
-		g.Expect(err).NotTo(HaveOccurred())
-		_ = conn.Close(ctx)
-	})
-	q := u.Query()
-	q.Set("search_path", name)
-	u.RawQuery = q.Encode()
-	s, err := postgres.Open(t.Context(), u.String(), 8, nil, "", "", gateway.Identity{})
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(s.Pool.Close)
+	t.Cleanup(func() { _ = s.Close() })
 	dir, err := postgres.NewDirectory(s, make([]byte, 32))
 	g.Expect(err).NotTo(HaveOccurred())
 	vault, err := postgres.NewProviderVault(s, make([]byte, 32))
@@ -266,7 +245,7 @@ func testSession(t *testing.T, s *Server) *testBrowser {
 	t.Helper()
 	g := NewWithT(t)
 	token := rand.Text()
-	_, err := s.pool.Exec(t.Context(), "INSERT INTO mail_mcp_admin_sessions(token_hash,expires) VALUES($1,clock_timestamp()+interval '1 hour')", hash(token))
+	err := s.db.WithContext(t.Context()).Create(&postgres.AdminSession{TokenHash: hash(token), Expires: time.Now().Add(time.Hour)}).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	return &testBrowser{t, s.Handler(), map[string]*http.Cookie{s.cookieName("session"): {Name: s.cookieName("session"), Value: token}}}
 }
@@ -300,7 +279,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	b.send("PUT", "/admin/api/mailboxes/qq", mailboxInput{Account: invalid, Version: qq.Version, Enabled: true}, 400)
 	rev := parse[mailboxView](t, b.send("PUT", "/admin/api/mailboxes/qq", mailboxInput{Account: updated, Version: qq.Version, Enabled: true}, 200))
 	g.Expect(rev.Drafts).To(Equal("草稿箱"))
-	rec, err := s.directory.Get(t.Context(), store.Pool, qq.ID, true)
+	rec, err := s.directory.Get(t.Context(), store.DB, qq.ID, true)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rec.Account.Password).To(Equal(account.AuthorizationCode))
 	b.send("PUT", "/admin/api/mailboxes/qq", mailboxInput{Account: updated, Version: qq.Version, Enabled: true}, 409)
@@ -313,7 +292,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	b.send("POST", "/admin/api/mailboxes/qq/authorize", map[string]any{}, 409)
 	disabled := parse[mailboxView](t, b.send("PUT", "/admin/api/mailboxes/qq", mailboxInput{Account: updated, Version: rev.Version}, 200))
 	g.Expect(disabled.Enabled).To(BeFalse())
-	_, err = s.directory.Get(t.Context(), store.Pool, qq.ID, true)
+	_, err = s.directory.Get(t.Context(), store.DB, qq.ID, true)
 	g.Expect(err).To(MatchError(postgres.ErrMailboxMissing))
 	b.send("DELETE", "/admin/api/mailboxes/qq", map[string]int64{"version": disabled.Version}, 204)
 	b.send("POST", "/admin/api/mailboxes", input, 409)
@@ -337,8 +316,8 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	g.Expect(list.Mailboxes).To(HaveLen(1))
 	g.Expect(list.Mailboxes[0].Linked).To(BeTrue())
 	b.send("DELETE", "/admin/api/mailboxes/outlook", map[string]int64{"version": out.Version}, 204)
-	var tokens int
-	g.Expect(store.Pool.QueryRow(t.Context(), "SELECT count(*) FROM mail_mcp_provider_tokens").Scan(&tokens)).To(Succeed())
+	var tokens int64
+	g.Expect(store.DB.WithContext(t.Context()).Table("mail_mcp_provider_tokens").Count(&tokens).Error).To(Succeed())
 	g.Expect(tokens).To(BeZero())
 }
 
@@ -355,12 +334,16 @@ func TestAdminSettingsAndFlowLimits(t *testing.T) {
 	local, err := New("http://localhost:8082", store, s.directory, check, s.oauth, s.vault)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(local.cookieName("session")).To(Equal("mail-mcp-local-session"))
-	_, err = store.Pool.Exec(ctx, `INSERT INTO mail_mcp_admin_flows(token_hash,kind,data,expires)
-	 SELECT convert_to(x::text,'UTF8'),'login','{}',clock_timestamp()+interval '1 minute' FROM generate_series(1,128) x`)
+	var flows []postgres.AdminFlow
+	for i := range 128 {
+		flows = append(flows, postgres.AdminFlow{TokenHash: []byte{byte(i)}, Kind: "login", Data: json.RawMessage("{}"), Expires: time.Now().Add(time.Minute)})
+	}
+	err = store.DB.WithContext(ctx).Create(&flows).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	_, err = s.saveFlow(ctx, "login", map[string]string{})
 	g.Expect(err).To(MatchError(errFlowLimit))
-	_, err = store.Pool.Exec(ctx, "UPDATE mail_mcp_admin_flows SET expires=clock_timestamp()-interval '1 second'")
+	err = store.DB.WithContext(ctx).Session(&gorm.Session{AllowGlobalUpdate: true}).
+		Model(&postgres.AdminFlow{}).Update("expires", time.Now().Add(-time.Second)).Error
 	g.Expect(err).NotTo(HaveOccurred())
 	flow, err := s.saveFlow(ctx, "login", map[string]string{"new": "ok"})
 	g.Expect(err).NotTo(HaveOccurred())
@@ -394,7 +377,7 @@ func TestUnavailableAdminStorageFailsClosed(t *testing.T) {
 	g := NewWithT(t)
 	s, store, _ := adminFixture(t)
 	b := testSession(t, s)
-	store.Pool.Close()
+	store.Close()
 	b.send("GET", "/admin/api/session", nil, 503)
 	b.send("GET", "/admin/api/mailboxes", nil, 503)
 	b.send("POST", "/admin/api/logout", map[string]any{}, 503)
@@ -431,7 +414,7 @@ func TestRetiredAuthorizationCannotOverwriteUpdatedMailbox(t *testing.T) {
 	proof = begin()
 	different := testSession(t, s)
 	different.send("GET", "/admin/oauth/callback?state="+url.QueryEscape(proof)+"&code=synthetic", nil, 400)
-	_, err := store.Pool.Exec(t.Context(), "ALTER TABLE mail_mcp_provider_tokens RENAME TO disabled_provider_tokens")
+	err := store.DB.WithContext(t.Context()).Migrator().RenameTable("mail_mcp_provider_tokens", "disabled_provider_tokens")
 	g.Expect(err).NotTo(HaveOccurred())
 	b.send("GET", "/admin/api/mailboxes", nil, 503)
 }
@@ -473,7 +456,7 @@ func TestAdminRejectsBadChangesAndShowsAssets(t *testing.T) {
 	wrongKey[0] = 42
 	bad, err := postgres.NewDirectory(store, wrongKey)
 	g.Expect(err).NotTo(HaveOccurred())
-	_, err = bad.Get(t.Context(), store.Pool, created.ID, true)
+	_, err = bad.Get(t.Context(), store.DB, created.ID, true)
 	g.Expect(err).To(MatchError(postgres.ErrMailboxStorage))
 }
 

@@ -12,8 +12,9 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/jackc/pgx/v5"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -43,8 +44,8 @@ func hash(token string) []byte {
 
 func SetupToken(ctx context.Context, store *postgres.Store) (string, error) {
 	token := rand.Text()
-	err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
-		if err := lockAdmin(ctx, tx); err != nil {
+	err := store.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := postgres.Lock(tx, "admin"); err != nil {
 			return err
 		}
 		ok, err := enrolled(ctx, tx)
@@ -54,9 +55,9 @@ func SetupToken(ctx context.Context, store *postgres.Store) (string, error) {
 		if ok {
 			return errNoSetup
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO mail_mcp_admin_bootstrap(token_hash,expires) VALUES($1,clock_timestamp()+interval '15 minutes')
-		 ON CONFLICT (singleton) DO UPDATE SET token_hash=excluded.token_hash,expires=excluded.expires`, hash(token))
-		return err
+		row := postgres.AdminBootstrap{Singleton: true, TokenHash: hash(token), Expires: time.Now().UTC().Add(15 * time.Minute)}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "singleton"}},
+			DoUpdates: clause.AssignmentColumns([]string{"token_hash", "expires"})}).Create(&row).Error
 	})
 	if errors.Is(err, errNoSetup) {
 		return "", err
@@ -67,34 +68,25 @@ func SetupToken(ctx context.Context, store *postgres.Store) (string, error) {
 	return token, nil
 }
 
-func lockAdmin(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(4227149983)")
-	return err
+func enrolled(ctx context.Context, q *gorm.DB) (bool, error) {
+	return postgres.Exists(q.WithContext(ctx), &postgres.AdminPasskey{})
 }
 
-func enrolled(ctx context.Context, q postgres.Query) (bool, error) {
-	var ok bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mail_mcp_admin_passkeys)").Scan(&ok)
-	return ok, err
+func setupValid(ctx context.Context, q *gorm.DB, proof []byte) (bool, error) {
+	return postgres.Exists(q.WithContext(ctx).Where(postgres.Eq("token_hash", proof)).
+		Where(clause.Gt{Column: "expires", Value: postgres.DatabaseNow()}), &postgres.AdminBootstrap{})
 }
 
-func setupValid(ctx context.Context, q postgres.Query, proof []byte) (bool, error) {
-	var ok bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mail_mcp_admin_bootstrap WHERE token_hash=$1 AND expires>clock_timestamp())", proof).Scan(&ok)
-	return ok, err
-}
-
-func sessionValid(ctx context.Context, q postgres.Query, digest []byte) (bool, error) {
-	var ok bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mail_mcp_admin_sessions WHERE token_hash=$1 AND expires>clock_timestamp())", digest).Scan(&ok)
-	return ok, err
+func sessionValid(ctx context.Context, q *gorm.DB, digest []byte) (bool, error) {
+	return postgres.Exists(q.WithContext(ctx).Where(postgres.Eq("token_hash", digest)).
+		Where(clause.Gt{Column: "expires", Value: postgres.DatabaseNow()}), &postgres.AdminSession{})
 }
 
 func (s *Server) session(ctx context.Context, token string) (bool, error) {
 	if token == "" {
 		return false, nil
 	}
-	return sessionValid(ctx, s.pool, hash(token))
+	return sessionValid(ctx, s.db, hash(token))
 }
 
 func (s *Server) cookieName(kind string) string {
@@ -123,7 +115,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, "Admin session storage is unavailable.")
 		return
 	}
-	registered, err := enrolled(ctx, s.pool)
+	registered, err := enrolled(ctx, s.db)
 	if err != nil {
 		problem(w, 503, "Passkey storage is unavailable.")
 		return
@@ -132,7 +124,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.pool.Exec(r.Context(), "DELETE FROM mail_mcp_admin_sessions WHERE token_hash=$1", hash(s.cookie(r, "session"))); err != nil {
+	if err := revokeSession(s.db.WithContext(r.Context()), hash(s.cookie(r, "session"))); err != nil {
 		problem(w, 503, "Admin session storage is unavailable.")
 		return
 	}
@@ -140,21 +132,24 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-func readAdministrator(ctx context.Context, q postgres.Query) (administrator, error) {
-	rows, err := q.Query(ctx, "SELECT credential FROM mail_mcp_admin_passkeys ORDER BY id")
-	if err != nil {
+func revokeSession(db *gorm.DB, digest []byte) error {
+	return db.Where(postgres.Eq("token_hash", digest)).Delete(&postgres.AdminSession{}).Error
+}
+
+func readAdministrator(ctx context.Context, q *gorm.DB) (administrator, error) {
+	var rows []postgres.AdminPasskey
+	if err := q.WithContext(ctx).Order(postgres.Order("id", false)).Find(&rows).Error; err != nil {
 		return administrator{}, err
 	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (webauthn.Credential, error) {
-		var raw []byte
+	keys := make([]webauthn.Credential, 0, len(rows))
+	for _, row := range rows {
 		var key webauthn.Credential
-		if err := row.Scan(&raw); err != nil {
-			return key, err
+		if err := json.Unmarshal(row.Credential, &key); err != nil {
+			return administrator{}, err
 		}
-		err := json.Unmarshal(raw, &key)
-		return key, err
-	})
-	return administrator{keys: keys}, err
+		keys = append(keys, key)
+	}
+	return administrator{keys: keys}, nil
 }
 
 func (s *Server) saveFlow(ctx context.Context, kind string, data any) (string, error) {
@@ -163,21 +158,24 @@ func (s *Server) saveFlow(ctx context.Context, kind string, data any) (string, e
 	if err != nil {
 		return "", errStorage
 	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockAdmin(ctx, tx); err != nil {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := postgres.Lock(tx, "admin"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM mail_mcp_admin_flows WHERE expires<=clock_timestamp();
-		 DELETE FROM mail_mcp_admin_sessions WHERE expires<=clock_timestamp()`); err != nil {
+		now := time.Now().UTC()
+		for _, model := range []any{&postgres.AdminFlow{}, &postgres.AdminSession{}} {
+			if err := tx.Where(clause.Lte{Column: "expires", Value: now}).Delete(model).Error; err != nil {
+				return err
+			}
+		}
+		var count int64
+		if err := tx.Model(&postgres.AdminFlow{}).Count(&count).Error; err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO mail_mcp_admin_flows(token_hash,kind,data,expires)
-		 SELECT $1,$2,$3,clock_timestamp()+interval '5 minutes' WHERE (SELECT count(*) FROM mail_mcp_admin_flows)<128`,
-			hash(token), kind, raw)
-		if err == nil && tag.RowsAffected() == 0 {
+		if count >= 128 {
 			return errFlowLimit
 		}
-		return err
+		return tx.Create(&postgres.AdminFlow{TokenHash: hash(token), Kind: kind, Data: raw, Expires: now.Add(flowDuration)}).Error
 	})
 	if errors.Is(err, errFlowLimit) {
 		return "", err
@@ -189,13 +187,13 @@ func (s *Server) saveFlow(ctx context.Context, kind string, data any) (string, e
 }
 
 func (s *Server) consumeFlow(ctx context.Context, token, kind string, dst any) error {
-	var raw []byte
-	err := s.pool.QueryRow(ctx, `DELETE FROM mail_mcp_admin_flows WHERE token_hash=$1 AND kind=$2 AND expires>clock_timestamp()
-	 RETURNING data`, hash(token), kind).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var row postgres.AdminFlow
+	result := s.db.WithContext(ctx).Clauses(clause.Returning{}).Where(postgres.Eq("token_hash", hash(token)),
+		postgres.Eq("kind", kind), clause.Gt{Column: "expires", Value: postgres.DatabaseNow()}).Delete(&row)
+	if result.Error == nil && result.RowsAffected == 0 {
 		return errInvalidFlow
 	}
-	if err != nil || json.Unmarshal(raw, dst) != nil {
+	if result.Error != nil || json.Unmarshal(row.Data, dst) != nil {
 		return errStorage
 	}
 	return nil
@@ -223,7 +221,7 @@ func (s *Server) beginPasskey(register bool) http.HandlerFunc {
 		if !decode(w, r, &input) {
 			return
 		}
-		u, err := readAdministrator(ctx, s.pool)
+		u, err := readAdministrator(ctx, s.db)
 		if err != nil {
 			problem(w, 503, "Passkey storage is unavailable.")
 			return
@@ -241,7 +239,7 @@ func (s *Server) beginPasskey(register bool) http.HandlerFunc {
 				flow.AdminSession = hash(token)
 			} else {
 				proof := hash(input.SetupToken)
-				setup, err := setupValid(ctx, s.pool, proof)
+				setup, err := setupValid(ctx, s.db, proof)
 				if err != nil {
 					problem(w, 503, "Setup token storage is unavailable.")
 					return
@@ -299,8 +297,8 @@ func (s *Server) finishPasskey(register bool) http.HandlerFunc {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		token := rand.Text()
-		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := lockAdmin(ctx, tx); err != nil {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := postgres.Lock(tx, "admin"); err != nil {
 				return err
 			}
 			u, err := readAdministrator(ctx, tx)
@@ -346,24 +344,23 @@ func (s *Server) finishPasskey(register bool) http.HandlerFunc {
 				return err
 			}
 			if register {
-				if _, err := tx.Exec(ctx, "INSERT INTO mail_mcp_admin_passkeys(id,credential) VALUES($1,$2)", key.ID, encoded); err != nil {
+				if err := tx.Create(&postgres.AdminPasskey{ID: key.ID, Credential: encoded}).Error; err != nil {
 					return err
 				}
 				if len(flow.Bootstrap) > 0 {
-					if _, err := tx.Exec(ctx, "DELETE FROM mail_mcp_admin_bootstrap"); err != nil {
+					if err := tx.Where(postgres.Eq("singleton", true)).Delete(&postgres.AdminBootstrap{}).Error; err != nil {
 						return err
 					}
 				}
 			} else {
-				if _, err := tx.Exec(ctx, "UPDATE mail_mcp_admin_passkeys SET credential=$2 WHERE id=$1", key.ID, encoded); err != nil {
+				if err := tx.Model(&postgres.AdminPasskey{}).Where(postgres.Eq("id", key.ID)).Update("credential", json.RawMessage(encoded)).Error; err != nil {
 					return err
 				}
 			}
-			if _, err := tx.Exec(ctx, "DELETE FROM mail_mcp_admin_sessions WHERE token_hash=$1", hash(s.cookie(r, "session"))); err != nil {
+			if err := revokeSession(tx, hash(s.cookie(r, "session"))); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, "INSERT INTO mail_mcp_admin_sessions(token_hash,expires) VALUES($1,clock_timestamp()+interval '8 hours')", hash(token))
-			return err
+			return tx.Create(&postgres.AdminSession{TokenHash: hash(token), Expires: time.Now().UTC().Add(sessionDuration)}).Error
 		})
 		if errors.Is(err, errDenied) {
 			problem(w, 401, "Passkey verification failed.")

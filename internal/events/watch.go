@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
+	"gorm.io/gorm"
 )
 
 const leaseTime = 45 * time.Second
@@ -45,7 +45,7 @@ func (s *Service) reconcile(ctx context.Context, w postgres.Watch, a mail.Accoun
 	}
 	if snap.Epoch != w.Epoch {
 		var next uint32
-		err = s.Store.Checkpoint(ctx, w, func(tx pgx.Tx) (uint32, uint32, error) {
+		err = s.Store.Checkpoint(ctx, w, func(tx *gorm.DB) (uint32, uint32, error) {
 			next, err = s.Store.Baselines(ctx, tx, w, snap.Epoch, snap.Next)
 			return snap.Epoch, next, err
 		})
@@ -66,7 +66,7 @@ func (s *Service) reconcile(ctx context.Context, w postgres.Watch, a mail.Accoun
 		if observed.Epoch != w.Epoch || observed.Next <= end {
 			return found, errors.New("mailbox UID generation changed during reconciliation")
 		}
-		err = s.Store.Checkpoint(ctx, w, func(tx pgx.Tx) (uint32, uint32, error) {
+		err = s.Store.Checkpoint(ctx, w, func(tx *gorm.DB) (uint32, uint32, error) {
 			return w.Epoch, end + 1, s.enqueue(ctx, tx, w, end, rows)
 		})
 		if err != nil {
@@ -78,7 +78,7 @@ func (s *Service) reconcile(ctx context.Context, w postgres.Watch, a mail.Accoun
 	return found, nil
 }
 
-func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, w postgres.Watch, last uint32, rows []mail.Arrival) error {
+func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, w postgres.Watch, last uint32, rows []mail.Arrival) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -114,7 +114,7 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, w postgres.Watch, last
 		if _, ok := account.Access[sub.Principal]; !ok {
 			continue
 		}
-		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity)
+		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, w postgres.Watch, last
 			if err != nil {
 				return err
 			}
-			if err = s.Store.Enqueue(ctx, tx, sub.ID, w.Account, id, body); err != nil {
+			if err = s.Store.Enqueue(ctx, tx, sub.ID, w.Account, w.Folder, id, body); err != nil {
 				return err
 			}
 		}
@@ -206,7 +206,7 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		active := map[postgres.Target]mail.Account{}
 		for _, t := range targets {
-			a, ok, err := s.account(ctx, s.Store.Pool, t.Principal, t.Account)
+			a, ok, err := s.account(ctx, s.Store.DB, t.Principal, t.Account)
 			if err != nil || !ok || len(a.NotificationFolders(t.Folder)) == 0 {
 				continue
 			}
@@ -287,14 +287,17 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 	defer cancel()
 	owner := rand.Text()
 	w, ok, err := s.Store.Lease(ctx, t, owner, leaseTime)
+	if ok || err != nil {
+		// A cancellation can hide the result of a lease already committed by PostgreSQL.
+		defer func() {
+			rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer stop()
+			s.Store.Release(rctx, w)
+		}()
+	}
 	if err != nil || !ok {
 		return
 	}
-	defer func() {
-		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer stop()
-		s.Store.Release(rctx, w)
-	}()
 	s.Watchers.Add(1)
 	defer s.Watchers.Add(-1)
 	done := make(chan struct{})
