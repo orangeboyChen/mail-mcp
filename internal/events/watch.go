@@ -114,11 +114,7 @@ func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, w postgres.Watch, la
 		if _, ok := account.Access[sub.Principal]; !ok {
 			continue
 		}
-		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
-		if err != nil {
-			return err
-		}
-		if !active {
+		if !s.Store.Active(sub.Identity()) {
 			continue
 		}
 		first, err := s.Store.FirstUID(ctx, tx, sub.ID, w)
@@ -210,8 +206,7 @@ func (s *Service) Run(ctx context.Context) {
 			if err != nil || !ok || len(a.NotificationFolders(t.Folder)) == 0 {
 				continue
 			}
-			ok, err = s.Store.Active(ctx, t.Identity)
-			if err == nil && ok {
+			if s.Store.Active(t.Identity) {
 				active[t.Target] = a
 			}
 		}

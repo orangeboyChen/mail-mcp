@@ -16,8 +16,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,57 +29,43 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
 	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
+	pgdriver "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 const (
-	bearer     = "synthetic-direct-bearer-00000000000000"
-	gatewayKey = "synthetic-shared-gateway-key-000000000"
-	principal  = "local:mail-test"
-	grant      = "synthetic-oauth-grant"
-	issuer     = "https://mail.example.invalid"
-	resource   = issuer + "/mcp"
+	bearer        = "synthetic-direct-bearer-00000000000000"
+	rotatedBearer = "synthetic-direct-bearer-00000000000001"
+	principal     = mcpauth.DirectPrincipal
 )
 
-type fixtureGrant postgres.OAuthGrant
+var grant = mcpauth.DirectGrant(bearer)
 
-func (fixtureGrant) TableName() string { return "token_families" }
-
-func newFixtureGrant(id string) fixtureGrant {
-	return fixtureGrant{ID: id, Subject: principal, Issuer: issuer, Resource: resource, ExpiresAt: time.Now().Add(time.Hour)}
-}
-
-func db(t *testing.T, oauth bool) *postgres.Store {
+func openTestStore(t *testing.T, dsn, token string) *postgres.Store {
 	t.Helper()
-	g := NewWithT(t)
-	dbURL := testdb.New(t)
-	ctx := t.Context()
-	oauthIssuer, oauthResource := "", ""
-	if oauth {
-		oauthIssuer, oauthResource = issuer, resource
-	}
-	s, err := postgres.Open(ctx, dbURL, 12, bytes.Repeat([]byte{5}, 32), oauthIssuer, oauthResource, gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)})
-	g.Expect(err).NotTo(HaveOccurred())
+	s, err := postgres.Open(t.Context(), dsn, 12, bytes.Repeat([]byte{5}, 32),
+		mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(token)})
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() { _ = s.Close() })
-	if oauth {
-		g.Expect(s.DB.WithContext(ctx).AutoMigrate(&fixtureGrant{})).To(Succeed())
-		row := newFixtureGrant(grant)
-		g.Expect(s.DB.WithContext(ctx).Create(&row).Error).To(Succeed())
-		g.Expect(postgres.InstallGrantView(ctx, dbURL)).To(Succeed())
-	}
 	return s
 }
 
-func revokeGrants(db *gorm.DB) error {
-	return db.Session(&gorm.Session{AllowGlobalUpdate: true}).Model(&fixtureGrant{}).Update("revoked", true).Error
+func db(t *testing.T) *postgres.Store {
+	t.Helper()
+	return openTestStore(t, testdb.New(t), bearer)
+}
+
+func rotatedStore(t *testing.T, s *postgres.Store) *postgres.Store {
+	t.Helper()
+	return openTestStore(t, s.DB.Dialector.(*pgdriver.Dialector).DSN, rotatedBearer)
 }
 
 func mockIMAP(t *testing.T, caps imap.CapSet, wrap ...func(imapserver.Session) imapserver.Session) (*imapmail.Adapter, mail.Account, *imapmemserver.User) {
@@ -153,10 +137,6 @@ func rpc(t *testing.T, c *http.Client, endpoint, method string, params any, mode
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("Authorization", "Bearer "+bearer)
-	// The gateway has to discard these even when the caller is authenticated.
-	r.Header.Set(gateway.PrincipalHeader, "spoofed")
-	r.Header.Set(gateway.GrantHeader, "spoofed")
-	r.Header.Set(gateway.KeyHeader, "spoofed")
 	if modern {
 		r.Header.Set("Mcp-Protocol-Version", "2026-07-28")
 		r.Header.Set("Mcp-Method", method)
@@ -249,37 +229,16 @@ func (f *receiver) snapshot() (int, []delivery) {
 	return f.challenges, slices.Clone(f.deliveries)
 }
 
-func reverseGateway(t *testing.T, h http.Handler) *httptest.Server {
+func mcpEndpoint(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
-	back := httptest.NewServer(h)
-	t.Cleanup(back.Close)
-	u, err := url.Parse(back.URL)
-	NewWithT(t).Expect(err).NotTo(HaveOccurred())
-	p := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
-		p.SetURL(u)
-		for name := range p.Out.Header {
-			if strings.HasPrefix(name, "X-Mail-Mcp-") || name == "Authorization" {
-				p.Out.Header.Del(name)
-			}
-		}
-		p.Out.Header.Set(gateway.KeyHeader, gatewayKey)
-		p.Out.Header.Set(gateway.PrincipalHeader, principal)
-		p.Out.Header.Set(gateway.GrantHeader, grant)
-	}}
-	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+bearer {
-			http.Error(w, "Unauthorized", 401)
-			return
-		}
-		p.ServeHTTP(w, r)
-	}))
-	t.Cleanup(front.Close)
-	return front
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	return server
 }
 
 func TestMailEventsEndToEnd(t *testing.T) {
 	g := NewWithT(t)
-	store := db(t, true)
+	store := db(t)
 	a, account, user := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapUIDPlus: {}, imap.CapMove: {}})
 	inbound(t, user, "INBOX", "existing", "incident old")
 	receiver := &receiver{initial: bytes.Repeat([]byte{1}, 32), replacement: bytes.Repeat([]byte{2}, 32), next: 503}
@@ -296,7 +255,7 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	}
 	e := makeEvents()
 	svc := &app.Service{Accounts: e.Accounts, Mailbox: a, Store: store, Events: true}
-	gw := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: store}, logger))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), e, mcpauth.Auth{Bearer: bearer}, logger))
 	endpoint := gw.URL + "/mcp"
 	call := func(m string, p any, modern bool) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), endpoint, m, p, modern)
@@ -415,15 +374,13 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(leased).To(BeTrue())
 	g.Expect(restarted.Reconcile(t.Context(), w, account)).To(Succeed())
-	err = revokeGrants(store.DB.WithContext(t.Context()))
-	g.Expect(err).NotTo(HaveOccurred())
+	newStore := rotatedStore(t, store)
+	restarted.Store = newStore
 	ok, err = restarted.Deliver(t.Context())
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeTrue())
 	g.Expect(count()).To(Equal(3))
-	active, err := store.Active(t.Context(), gateway.Identity{Principal: principal, Grant: grant})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(active).To(BeFalse())
+	g.Expect(newStore.Active(mcpauth.Identity{Principal: principal, Grant: grant})).To(BeFalse())
 }
 
 func TestIMAPToolOperationsAndSafeMove(t *testing.T) {
@@ -565,9 +522,9 @@ func smtpServer(t *testing.T, disconnect bool, options ...string) (*smtpmail.Ada
 
 func TestSMTPConfirmationUncertainAndIdempotent(t *testing.T) {
 	g := NewWithT(t)
-	store := db(t, false)
+	store := db(t)
 	_, account, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}})
-	ctx := gateway.WithIdentity(t.Context(), gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)})
+	ctx := mcpauth.WithIdentity(t.Context(), mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)})
 	for _, disconnect := range []bool{false, true} {
 		smtp, address, wire := smtpServer(t, disconnect)
 		account.SMTP = address
@@ -601,7 +558,7 @@ func TestSMTPConfirmationUncertainAndIdempotent(t *testing.T) {
 
 func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	g := NewWithT(t)
-	s := db(t, true)
+	s := db(t)
 	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapUIDPlus: {}})
 	base := inbound(t, u, "INBOX", "reply-source", "Thread")
 	inbound(t, u, "INBOX", "extra", "Second")
@@ -610,7 +567,7 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	account.SMTP = address
 	appSvc := &app.Service{Accounts: []mail.Account{account}, Mailbox: a, Store: s, Events: true, Sender: adapter}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gw := reverseGateway(t, transport.HTTP(transport.Server(appSvc), nil, gateway.Auth{GatewayKey: gatewayKey, Grants: s}, log))
+	gw := mcpEndpoint(t, transport.HTTP(transport.Server(appSvc), nil, mcpauth.Auth{Bearer: bearer}, log))
 	call := func(name string, args any) map[string]json.RawMessage {
 		return rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
 			"name": name, "arguments": args, "_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}},
@@ -636,7 +593,7 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "read", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "flagged", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "unsupported", "enabled": true}, "use read or flagged")
-	ctx := gateway.WithIdentity(t.Context(), gateway.Identity{Principal: principal, Grant: grant})
+	ctx := mcpauth.WithIdentity(t.Context(), mcpauth.Identity{Principal: principal, Grant: grant})
 	reply := app.Mutation{Action: "reply_all", Account: "qq", Message: id, MessageData: mail.Compose{Text: "Synthetic reply"}}
 	replyPreview, err := appSvc.Preview(ctx, reply, "reply-all")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -734,12 +691,12 @@ func (l fakeListener) Close()                         {}
 
 func TestUIDResetSuppressionsAndTerminalCallbacks(t *testing.T) {
 	g := NewWithT(t)
-	s := db(t, false)
+	s := db(t)
 	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	r := &receiver{initial: bytes.Repeat([]byte{7}, 32)}
 	hook := httptest.NewTLSServer(r)
 	defer hook.Close()
-	id := gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}
+	id := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)}
 	var logs bytes.Buffer
 	e := &events.Service{Store: s, Accounts: []mail.Account{account}, IMAP: a, Client: hook.Client(),
 		Log: slog.New(slog.NewTextHandler(&logs, nil))}
@@ -771,9 +728,9 @@ func TestUIDResetSuppressionsAndTerminalCallbacks(t *testing.T) {
 		g.Expect(problem).NotTo(BeNil())
 		g.Expect(problem.Code).To(Equal(tt.code))
 	}
-	_, problem := e.Request(ctx, gateway.Identity{Principal: principal}, "events/list", nil)
+	_, problem := e.Request(ctx, mcpauth.Identity{Principal: principal}, "events/list", nil)
 	g.Expect(problem.Code).To(Equal(-32601))
-	_, problem = e.Request(ctx, gateway.Identity{Principal: principal, Grant: "revoked-direct"}, "events/subscribe", params(nil))
+	_, problem = e.Request(ctx, mcpauth.Identity{Principal: principal, Grant: "revoked-direct"}, "events/subscribe", params(nil))
 	g.Expect(problem.Code).To(Equal(-32601))
 	first := inbound(t, u, topic.Folder, "old", "Old generation")
 	result, problem := e.Request(ctx, id, "events/subscribe", params(map[string]any{"ttlMs": 100000}))
@@ -839,7 +796,7 @@ func TestUIDResetSuppressionsAndTerminalCallbacks(t *testing.T) {
 
 func TestPushFallbackIsExplicit(t *testing.T) {
 	g := NewWithT(t)
-	s := db(t, false)
+	s := db(t)
 	a, account, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	r := &receiver{initial: bytes.Repeat([]byte{1}, 32)}
 	hook := httptest.NewTLSServer(r)
@@ -867,7 +824,7 @@ func TestPushFallbackIsExplicit(t *testing.T) {
 			}
 			secret := "whsec_" + base64.StdEncoding.EncodeToString(r.initial)
 			raw, _ := json.Marshal(map[string]any{"name": events.Name, "delivery": map[string]string{"mode": "webhook", "url": hook.URL + "/" + mode, "secret": secret}})
-			id := gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}
+			id := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)}
 			_, problem := e.Request(ctx, id, "events/subscribe", raw)
 			g.Expect(problem).To(BeNil())
 			done := make(chan struct{})
@@ -982,7 +939,7 @@ func TestSMTPLoginAndDefinitiveFailure(t *testing.T) {
 func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	s := db(t, false)
+	s := db(t)
 	key := bytes.Repeat([]byte{3}, 32)
 	sealed, err := s.Encrypt("sub_A", key)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -999,10 +956,8 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	g.Expect(err).To(HaveOccurred())
 	_, err = zero.Decrypt("sub_A", sealed)
 	g.Expect(err).To(HaveOccurred())
-	for _, id := range []gateway.Identity{{Principal: principal}, {Principal: "other", Grant: gateway.DirectGrant(bearer)}} {
-		ok, err := s.Active(ctx, id)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(ok).To(BeFalse())
+	for _, id := range []mcpauth.Identity{{Principal: principal}, {Principal: "other", Grant: mcpauth.DirectGrant(bearer)}} {
+		g.Expect(s.Active(id)).To(BeFalse())
 	}
 	g.Expect(s.Clean(ctx)).To(Succeed())
 	target := postgres.Target{Account: "qq", Folder: "INBOX"}
@@ -1013,7 +968,7 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 	suppressed, err := s.Suppressed(ctx, nil, "qq", "")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(suppressed).To(BeFalse())
-	id := gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}
+	id := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)}
 	digest := sha256.Sum256([]byte("fixture"))
 	conf, err := s.Preview(ctx, id, "qq", "test", digest[:], digest[:])
 	g.Expect(err).NotTo(HaveOccurred())
@@ -1038,7 +993,7 @@ func TestDurableStateFailsClosedAndEncryptsSecrets(t *testing.T) {
 
 func TestAutoSwitchesFromUnreliableIdle(t *testing.T) {
 	g := NewWithT(t)
-	store := db(t, false)
+	store := db(t)
 	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	account.EASURL = "https://operator-configured.example.invalid/eas"
 	r := &receiver{initial: bytes.Repeat([]byte{8}, 32)}
@@ -1065,7 +1020,7 @@ func TestAutoSwitchesFromUnreliableIdle(t *testing.T) {
 	}
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(r.initial)
 	params, _ := json.Marshal(map[string]any{"name": events.Name, "delivery": map[string]string{"mode": "webhook", "url": hook.URL, "secret": secret}})
-	_, problem := e.Request(ctx, gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}, "events/subscribe", params)
+	_, problem := e.Request(ctx, mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)}, "events/subscribe", params)
 	g.Expect(problem).To(BeNil())
 	go func() { defer close(finished); e.Run(ctx) }()
 	g.Eventually(switched).WithTimeout(5 * time.Second).Should(Receive())
@@ -1076,13 +1031,13 @@ func TestAutoSwitchesFromUnreliableIdle(t *testing.T) {
 
 func TestSubscriptionExpirationAndFailingBaseline(t *testing.T) {
 	g := NewWithT(t)
-	s := db(t, false)
+	s := db(t)
 	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	r := &receiver{initial: bytes.Repeat([]byte{1}, 32)}
 	hook := httptest.NewTLSServer(r)
 	defer hook.Close()
 	ctx := t.Context()
-	id := gateway.Identity{Principal: principal, Grant: gateway.DirectGrant(bearer)}
+	id := mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(bearer)}
 	e := &events.Service{Store: s, Accounts: []mail.Account{account}, IMAP: a, Client: hook.Client(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(r.initial)
 	subscribe := func(folder string) (any, *events.RPCError) {
@@ -1147,7 +1102,7 @@ func (f incomingFault) Scan(ctx context.Context, a mail.Account, folder string, 
 func TestReconcileRetriesWithoutAdvancingCheckpoint(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	s := db(t, false)
+	s := db(t)
 	c, a, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	target := postgres.Target{Account: a.ID, Folder: "INBOX"}
 	w, ok, err := s.Lease(ctx, target, "owner", time.Minute)
@@ -1178,10 +1133,10 @@ func TestReconcileRetriesWithoutAdvancingCheckpoint(t *testing.T) {
 	g.Expect(finished.Next).To(Equal(w.Next + 1))
 }
 
-func TestRenewedOAuthGrantResetsOldSubscription(t *testing.T) {
+func TestRotatedBearerResetsOldSubscription(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	s := db(t, true)
+	s := db(t)
 	a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	r := &receiver{initial: bytes.Repeat([]byte{3}, 32)}
 	hook := httptest.NewTLSServer(r)
@@ -1190,7 +1145,7 @@ func TestRenewedOAuthGrantResetsOldSubscription(t *testing.T) {
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	params, _ := json.Marshal(map[string]any{"name": events.Name, "delivery": map[string]string{
 		"mode": "webhook", "url": hook.URL, "secret": "whsec_" + base64.StdEncoding.EncodeToString(r.initial)}})
-	old, problem := e.Request(ctx, gateway.Identity{Principal: principal, Grant: grant}, "events/subscribe", params)
+	old, problem := e.Request(ctx, mcpauth.Identity{Principal: principal, Grant: grant}, "events/subscribe", params)
 	g.Expect(problem).To(BeNil())
 	inbound(t, u, "INBOX", "queued", "will become historical")
 	target := postgres.Target{Account: account.ID, Folder: "INBOX"}
@@ -1201,12 +1156,9 @@ func TestRenewedOAuthGrantResetsOldSubscription(t *testing.T) {
 	_, pending, _, err := s.QueueStats(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(pending).To(Equal(1))
-	err = revokeGrants(s.DB.WithContext(ctx))
-	g.Expect(err).NotTo(HaveOccurred())
-	newGrant := newFixtureGrant("new-oauth-grant")
-	err = s.DB.WithContext(ctx).Create(&newGrant).Error
-	g.Expect(err).NotTo(HaveOccurred())
-	current, problem := e.Request(ctx, gateway.Identity{Principal: principal, Grant: "new-oauth-grant"}, "events/subscribe", params)
+	s = rotatedStore(t, s)
+	e.Store = s
+	current, problem := e.Request(ctx, mcpauth.Identity{Principal: principal, Grant: mcpauth.DirectGrant(rotatedBearer)}, "events/subscribe", params)
 	g.Expect(problem).To(BeNil())
 	g.Expect(current.(map[string]any)["id"]).To(Equal(old.(map[string]any)["id"]))
 	_, pending, _, err = s.QueueStats(ctx)
@@ -1221,7 +1173,7 @@ func (failedWriter) Write([]byte) (int, error) { return 0, errors.New("synthetic
 func TestMetricsFailureAndBoundedIMAPReuse(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
-	s := db(t, false)
+	s := db(t)
 	e := &events.Service{Store: s}
 	g.Expect(transport.Metrics(ctx, failedWriter{}, e)).To(MatchError("synthetic write failure"))
 	s.Close()

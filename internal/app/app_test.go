@@ -5,15 +5,15 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"go.uber.org/mock/gomock"
 )
 
 func TestMockPermissionAndReadOnlyServices(t *testing.T) {
 	g := NewWithT(t)
-	ctx := gateway.WithIdentity(t.Context(), gateway.Identity{Principal: "local:owner"})
+	ctx := mcpauth.WithIdentity(t.Context(), mcpauth.Identity{Principal: "local:owner"})
 	ctrl := gomock.NewController(t)
 	adapter := NewMockMailbox(ctrl)
 	a := mail.Account{ID: "qq", Access: map[string]mail.Permissions{"local:owner": {}}}
@@ -33,7 +33,7 @@ func TestMockPermissionAndReadOnlyServices(t *testing.T) {
 
 func TestMutationPreflightRejectsUnsafeRequests(t *testing.T) {
 	g := NewWithT(t)
-	ctx := gateway.WithIdentity(t.Context(), gateway.Identity{Principal: "owner", Grant: "grant"})
+	ctx := mcpauth.WithIdentity(t.Context(), mcpauth.Identity{Principal: "owner", Grant: "grant"})
 	ctrl := gomock.NewController(t)
 	adapter := NewMockMailbox(ctrl)
 	a := mail.Account{ID: "qq", Address: "owner@example.invalid", Drafts: "Drafts", Trash: "Deleted",
@@ -63,7 +63,7 @@ func TestMutationPreflightRejectsUnsafeRequests(t *testing.T) {
 	g.Expect(err).To(MatchError(ContainSubstring("at least one recipient")))
 	_, err = s.Preview(ctx, Mutation{Action: "send", Account: "qq", MessageData: mail.Compose{To: []string{"invalid"}}}, "id")
 	g.Expect(err).To(MatchError(ContainSubstring("invalid recipient")))
-	_, err = s.Preview(gateway.WithIdentity(ctx, gateway.Identity{Principal: "owner"}), Mutation{Action: "send", Account: "qq"}, "id")
+	_, err = s.Preview(mcpauth.WithIdentity(ctx, mcpauth.Identity{Principal: "owner"}), Mutation{Action: "send", Account: "qq"}, "id")
 	g.Expect(err).To(MatchError(ContainSubstring("durable state")))
 	adapter.EXPECT().Read(ctx, a, loc, 0).Return(mail.Content{}, mail.ErrStale)
 	_, err = s.Preview(ctx, Mutation{Action: "move", Account: "qq", Message: loc.ID(), Folder: "Other"}, "id")

@@ -111,9 +111,9 @@ function signIn(registered: boolean) {
 }
 
 function field(label: string, id: string, value?: string, options: {
-  type?: string; placeholder?: string; disabled?: boolean; required?: boolean; repeated?: boolean;
+  type?: string; placeholder?: string; disabled?: boolean; required?: boolean;
 } = {}) {
-  return `<label class="field"><span>${escape(label)}</span><input ${options.repeated ? "" : `id="${id}"`} name="${id}" type="${options.type ?? "text"}" value="${escape(value)}"
+  return `<label class="field"><span>${escape(label)}</span><input id="${id}" name="${id}" type="${options.type ?? "text"}" value="${escape(value)}"
     placeholder="${escape(options.placeholder)}" ${options.disabled ? "disabled" : ""} ${options.required ? "required" : ""} autocomplete="off"></label>`;
 }
 
@@ -137,18 +137,11 @@ function row(a: Mailbox) {
   </button></li>`;
 }
 
-function principal(name: string, permissions: Permissions) {
-  return `<div class="access-row">${field("Principal", "principal", name, { required: true, placeholder: "local:admin", repeated: true })}
-    <label class="check"><input name="organize" type="checkbox" ${permissions.organize ? "checked" : ""}> Organize</label>
-    <label class="check"><input name="send" type="checkbox" ${permissions.send ? "checked" : ""}> Send</label>
-    <button class="remove-access" type="button" aria-label="Remove principal">×</button></div>`;
-}
-
 function editor(a?: Mailbox) {
   if (!a && !creating) return `<section class="sheet"><p class="notice">Add a mailbox to give your MCP clients access to it.</p></section>`;
   const status = a ? state(a) : undefined;
   return `<section class="sheet">
-    <header class="sheet-header"><div><h2>${a ? escape(a.display_name) : "Add mailbox"}</h2><p>${a ? escape(a.address + " · " + a.id) : "Choose a provider and set who can access this mailbox."}</p></div>
+    <header class="sheet-header"><div><h2>${a ? escape(a.display_name) : "Add mailbox"}</h2><p>${a ? escape(a.address + " · " + a.id) : "Choose a provider and set its MCP permissions."}</p></div>
       ${status ? `<span class="state-tag ${status.tone}">${status.title}</span>` : ""}</header>
     <p id="feedback" class="feedback" role="status" hidden></p>
     <form id="mailbox-form" class="account-form">
@@ -163,8 +156,10 @@ function editor(a?: Mailbox) {
         ${a?.oauth_client_id ? '<button type="button" class="inline-button" id="authorize">Authorize mailbox</button>' : ""}
       </div><div class="field-grid" id="credentials"></div></section>
       <section class="form-section"><h3>MCP access</h3>
-        <div id="principals">${Object.entries(a?.access ?? { "local:admin": {} }).map(([name, permissions]) => principal(name, permissions)).join("")}</div>
-        <button id="add-principal" class="inline-button" type="button">+ Add principal</button>
+        <div class="access-row">
+          <label class="check"><input id="organize" type="checkbox" ${a?.access.direct?.organize ? "checked" : ""}> Organize</label>
+          <label class="check"><input id="send" type="checkbox" ${a?.access.direct?.send ? "checked" : ""}> Send</label>
+        </div>
       </section>
       <section class="form-section"><div class="credentials"><h3>New mail notifications</h3>
         ${a ? '<button class="inline-button" id="refresh-folders" type="button">Sync folders</button>' : ""}
@@ -241,15 +236,10 @@ async function syncFolders(path: string, button: HTMLButtonElement) {
 }
 
 function inputAccount(a?: Mailbox) {
-  const access: Record<string, Permissions> = Object.create(null);
-  for (const row of document.querySelectorAll<HTMLElement>(".access-row")) {
-    const name = row.querySelector<HTMLInputElement>('[name="principal"]')!.value.trim();
-    if (!name || Object.hasOwn(access, name)) throw new Error("Enter a unique principal on each row.");
-    access[name] = {
-      organize: row.querySelector<HTMLInputElement>('[name="organize"]')!.checked,
-      send: row.querySelector<HTMLInputElement>('[name="send"]')!.checked,
-    };
-  }
+  const access = { direct: {
+    organize: node<HTMLInputElement>("organize").checked,
+    send: node<HTMLInputElement>("send").checked,
+  } };
   const oauth = value("oauth-client-id");
   const notifications = { enabled: node<HTMLInputElement>("notify-mailbox").checked, folders: selectedFolders() };
   if (notifications.enabled && !notifications.folders.length) throw new Error("Select a folder for notifications.");
@@ -288,10 +278,6 @@ function render() {
   const folders = node<HTMLFieldSetElement>("notification-folders");
   folders.disabled = !notifications.checked;
   notifications.onchange = () => { folders.disabled = !notifications.checked; };
-  node("add-principal").onclick = () => node("principals").insertAdjacentHTML("beforeend", principal("", {}));
-  node("principals").onclick = (event) => {
-    if (event.target instanceof HTMLButtonElement && event.target.classList.contains("remove-access")) event.target.closest(".access-row")?.remove();
-  };
   form.onsubmit = (event) => {
     event.preventDefault();
     void action(node<HTMLButtonElement>("save-mailbox"), async () => {

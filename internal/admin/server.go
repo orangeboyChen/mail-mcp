@@ -44,7 +44,7 @@ func New(origin string, store *postgres.Store, directory *postgres.Directory, im
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !strings.EqualFold(u.Hostname(), "localhost"))) {
-		return nil, errors.New("MAIL_MCP_ADMIN_ORIGIN must be an HTTPS origin or HTTP localhost")
+		return nil, errors.New("the console origin must be HTTPS or HTTP localhost")
 	}
 	if store == nil || directory == nil || imap == nil || oauth == nil || vault == nil {
 		return nil, errors.New("mailbox administration requires configured PostgreSQL and encryption")

@@ -78,9 +78,8 @@ func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) 
 		if err != nil || sub.ID == "" || !sub.Expires.After(time.Now()) {
 			return err
 		}
-		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())
-		if err != nil || !active {
-			return err
+		if !s.Store.Active(sub.Identity()) {
+			return nil
 		}
 		existing, err := s.Store.ExistingTargets(ctx, tx, id)
 		if err != nil || existing[t] {

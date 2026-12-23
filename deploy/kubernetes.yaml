@@ -1,5 +1,5 @@
-# Provision shared PostgreSQL and both Secrets before applying. Replace images
-# with your pinned Mail MCP and identity-enabled MCP Auth Sidecar image digests.
+# Provision PostgreSQL and mail-mcp-settings before applying.
+# Replace the image with your pinned Mail MCP digest.
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,9 +8,9 @@ spec:
   selector:
     app: mail-mcp
   ports:
-    - name: gateway
-      port: 8080
-      targetPort: gateway
+    - name: mcp
+      port: 8081
+      targetPort: mcp
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -31,50 +31,20 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: gateway
-          image: your-registry.example/mcp-auth-sidecar:identity
-          ports:
-            - name: gateway
-              containerPort: 8080
-          envFrom:
-            - secretRef:
-                name: mail-mcp-gateway
-          env:
-            - name: UPSTREAM_URL
-              value: http://127.0.0.1:8081/mcp
-            - name: LISTEN_ADDR
-              value: ":8080"
-            - name: ADMIN_GENERATE_PASSWORD
-              value: "true"
-            - name: ENABLE_DCR
-              value: "true"
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: gateway
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: gateway
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
         - name: mail-mcp
           image: your-registry.example/mail-mcp:review
+          ports:
+            - name: mcp
+              containerPort: 8081
           envFrom:
             - secretRef:
-                name: mail-mcp-backend
+                name: mail-mcp-settings
           env:
-            - name: MAIL_MCP_EVENTS
-              value: "true"
-            - name: MAIL_MCP_ADMIN_ORIGIN
-              value: http://localhost:8082
+            - name: MAIL_MCP_LISTEN
+              value: "0.0.0.0:8081"
           readinessProbe:
             exec:
               command: [/mail-mcp, -probe, readyz]

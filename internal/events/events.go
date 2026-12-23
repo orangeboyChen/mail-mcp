@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 	"gorm.io/gorm"
@@ -100,7 +100,7 @@ func (s *Service) account(ctx context.Context, q *gorm.DB, principal, id string)
 	return mail.Account{}, false, nil
 }
 
-func available(id gateway.Identity, accounts []mail.Account) bool {
+func available(id mcpauth.Identity, accounts []mail.Account) bool {
 	if id.Grant == "" {
 		return false
 	}
@@ -112,12 +112,12 @@ func available(id gateway.Identity, accounts []mail.Account) bool {
 	return false
 }
 
-func (s *Service) Available(ctx context.Context, id gateway.Identity) bool {
+func (s *Service) Available(ctx context.Context, id mcpauth.Identity) bool {
 	accounts, err := s.accounts(ctx)
 	return err == nil && available(id, accounts)
 }
 
-func (s *Service) Request(ctx context.Context, id gateway.Identity, method string, raw json.RawMessage) (any, *RPCError) {
+func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method string, raw json.RawMessage) (any, *RPCError) {
 	all, err := s.accounts(ctx)
 	if err != nil {
 		return nil, rpcError(-32603, "Mailbox configuration storage unavailable")
@@ -184,11 +184,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 	var problem *RPCError
 	var expires time.Time
 	err = s.Store.SubscriptionTx(ctx, subID, func(tx *gorm.DB) error {
-		active, err := s.Store.ActiveTx(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if !active {
+		if !s.Store.Active(id) {
 			problem = rpcError(-32601, "Authorization is no longer active")
 			return nil
 		}
@@ -202,11 +198,7 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		now := time.Now().UTC()
 		reset := old.ID != "" && !old.Expires.After(now)
 		if old.ID != "" && !reset && old.Grant != id.Grant {
-			active, err := s.Store.ActiveTx(ctx, tx, old.Identity())
-			if err != nil {
-				return err
-			}
-			reset = !active
+			reset = !s.Store.Active(old.Identity())
 		}
 		sub := postgres.Subscription{ID: subID, Principal: id.Principal, Grant: id.Grant, URL: target, Filters: filters}
 		if old.ID != "" && !reset {
@@ -341,16 +333,13 @@ func stable(parts ...string) string {
 func (s *Service) post(ctx context.Context, phase string, sub postgres.Subscription, id string, keys [][]byte, body []byte, challenge string) webhook.Outcome {
 	start := time.Now()
 	out := webhook.Post(ctx, s.Client, sub.URL, sub.ID, id, keys, body, challenge)
-	s.Log.InfoContext(ctx, "MCP callback", "request_id", gateway.RequestID(ctx), "callback_phase", phase, "http_status", out.Status, "outcome", out.Reason, "error_detail", out.Detail, "duration", time.Since(start))
+	s.Log.InfoContext(ctx, "MCP callback", "request_id", mcpauth.RequestID(ctx), "callback_phase", phase, "http_status", out.Status, "outcome", out.Reason, "error_detail", out.Detail, "duration", time.Since(start))
 	return out
 }
 
 func (s *Service) Deliver(ctx context.Context) (bool, error) {
 	return s.Store.Deliver(ctx, func(tx *gorm.DB, d postgres.Delivery) error {
-		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
-		if err != nil {
-			return err
-		}
+		active := s.Store.Active(d.Identity())
 		a, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
 		if err != nil {
 			return err

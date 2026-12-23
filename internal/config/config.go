@@ -1,12 +1,11 @@
 package config
 
 import (
-	"bytes"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/mail"
 	"net/url"
@@ -24,17 +23,19 @@ import (
 )
 
 type Config struct {
-	AdminOrigin, AdminListen                                                             string
-	Listen, DatabaseURL, Bearer, DirectPrincipal, GatewayKey, OAuthIssuer, OAuthResource string
-	Source, LogLevel                                                                     string
-	Events, Polling, Metrics                                                             bool
-	Key, ProviderKey                                                                     []byte
-	Accounts                                                                             []domain.Account
-	Timeout, Heartbeat, PollInterval                                                     time.Duration
-	Connections, Watchers, DBConnections                                                 int
-	MaxMessage, MaxPart                                                                  int64
-	CallbackPolicy                                                                       webhook.Policy
+	Listen, DatabaseURL, Bearer          string
+	Source, LogLevel                     string
+	Events, Polling, Metrics             bool
+	EventKey, ProviderKey                []byte
+	Timeout, Heartbeat, PollInterval     time.Duration
+	Connections, Watchers, DBConnections int
+	CallbackPolicy                       webhook.Policy
 }
+
+const (
+	MaxMessage = 8 << 20
+	MaxPart    = 2 << 20
+)
 
 type AccountInput struct {
 	DisplayName       string                        `json:"display_name"`
@@ -62,37 +63,35 @@ var accountID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func Load() (Config, error) {
 	var c Config
-	c.Listen = env("MAIL_MCP_LISTEN", "127.0.0.1:8081")
-	host, _, err := net.SplitHostPort(c.Listen)
-	if err != nil || net.ParseIP(host) == nil {
-		return c, errors.New("MAIL_MCP_LISTEN must be a literal IP and port")
-	}
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
-	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
-	c.AdminListen = env("MAIL_MCP_ADMIN_LISTEN", "127.0.0.1:8082")
-	if c.AdminOrigin != "" {
-		host, _, err := net.SplitHostPort(c.AdminListen)
-		ip := net.ParseIP(host)
-		if err != nil || ip == nil || (!ip.IsLoopback() && !strings.HasPrefix(c.AdminOrigin, "https://")) {
-			return c, errors.New("MAIL_MCP_ADMIN_LISTEN requires a literal IP and an HTTPS admin origin for non-loopback binds")
-		}
-		if c.DatabaseURL == "" {
-			return c, errors.New("MAIL_MCP_DATABASE_URL is required for mailbox administration")
-		}
+	if c.DatabaseURL == "" {
+		return c, errors.New("MAIL_MCP_DATABASE_URL is required")
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_ENCRYPTION_KEY"))
+	if err != nil || len(key) != 32 {
+		return c, errors.New("MAIL_MCP_ENCRYPTION_KEY must be a base64-encoded 32-byte encryption key")
+	}
+	c.EventKey, err = hkdf.Key(sha256.New, key, nil, "mail-mcp event webhook key v1", 32)
+	if err != nil {
+		return c, err
+	}
+	c.ProviderKey, err = hkdf.Key(sha256.New, key, nil, "mail-mcp mailbox credentials v1", 32)
+	if err != nil {
+		return c, err
 	}
 	c.Bearer = os.Getenv("MAIL_MCP_BEARER_TOKEN")
-	c.DirectPrincipal = env("MAIL_MCP_DIRECT_PRINCIPAL", "direct")
-	c.GatewayKey = os.Getenv("MAIL_MCP_GATEWAY_KEY")
-	c.OAuthIssuer = os.Getenv("MAIL_MCP_OAUTH_ISSUER")
-	c.OAuthResource = os.Getenv("MAIL_MCP_OAUTH_RESOURCE")
-	if !validPrincipal(c.DirectPrincipal) || (c.Bearer != "" && len(c.Bearer) < 32) || (c.GatewayKey != "" && len(c.GatewayKey) < 32) {
-		return c, errors.New("invalid direct principal or authentication credential shorter than 32 bytes")
+	if c.Bearer != "" && (len(c.Bearer) < 32 || len(c.Bearer) > 512 || strings.ContainsFunc(c.Bearer, unicode.IsSpace) ||
+		strings.ContainsFunc(c.Bearer, unicode.IsControl)) {
+		return c, errors.New("MAIL_MCP_BEARER_TOKEN must contain 32 through 512 bytes without spaces or control characters")
 	}
-	if !net.ParseIP(host).IsLoopback() && c.Bearer == "" {
-		return c, errors.New("a non-loopback bind requires direct bearer authentication")
+	c.Listen = env("MAIL_MCP_LISTEN", "127.0.0.1:8081")
+	host, _, err := net.SplitHostPort(c.Listen)
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil {
+		return c, errors.New("MAIL_MCP_LISTEN must be a literal IP and port")
 	}
-	if c.GatewayKey != "" && (!validHTTPS(c.OAuthIssuer) || !validHTTPS(c.OAuthResource) || c.DatabaseURL == "" || !net.ParseIP(host).IsLoopback()) {
-		return c, errors.New("gateway requires a loopback bind, HTTPS issuer and resource, and PostgreSQL")
+	if !ip.IsLoopback() && c.Bearer == "" {
+		return c, errors.New("a non-loopback MCP listener requires MAIL_MCP_BEARER_TOKEN")
 	}
 	c.Source = env("MAIL_MCP_EVENT_SOURCE", "auto")
 	switch c.Source {
@@ -107,12 +106,12 @@ func Load() (Config, error) {
 		return c, errors.New("invalid MAIL_MCP_LOG_LEVEL")
 	}
 	for _, entry := range []struct {
-		name   string
-		target *bool
+		name, fallback string
+		target         *bool
 	}{
-		{"MAIL_MCP_EVENTS", &c.Events}, {"MAIL_MCP_POLLING_FALLBACK", &c.Polling}, {"MAIL_MCP_METRICS", &c.Metrics},
+		{"MAIL_MCP_EVENTS", "true", &c.Events}, {"MAIL_MCP_POLLING_FALLBACK", "false", &c.Polling}, {"MAIL_MCP_METRICS", "false", &c.Metrics},
 	} {
-		*entry.target, err = strconv.ParseBool(env(entry.name, "false"))
+		*entry.target, err = strconv.ParseBool(env(entry.name, entry.fallback))
 		if err != nil {
 			return c, fmt.Errorf("invalid %s", entry.name)
 		}
@@ -144,50 +143,16 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid %s", entry.name)
 		}
 	}
-	if c.Events && c.DBConnections < 4 {
+	if c.Events && c.Bearer != "" && c.DBConnections < 4 {
 		return c, errors.New("events require at least four PostgreSQL connections")
 	}
-	c.MaxMessage, c.MaxPart = 8<<20, 2<<20
 	c.CallbackPolicy, err = webhook.ParsePolicy(os.Getenv("MCP_EVENTS_ALLOWED_CIDRS"))
-	if err != nil {
-		return c, err
-	}
-	c.Accounts, err = accounts(c.AdminOrigin != "")
-	if err != nil {
-		return c, err
-	}
-	durable := c.Events
-	providerOAuth := c.AdminOrigin != ""
-	for _, a := range c.Accounts {
-		providerOAuth = providerOAuth || a.OAuth.ID != ""
-		for _, grants := range a.Access {
-			durable = durable || grants.Organize || grants.Send
-		}
-	}
-	if providerOAuth {
-		if c.DatabaseURL == "" {
-			return c, errors.New("MAIL_MCP_DATABASE_URL is required for mailbox OAuth")
-		}
-		c.ProviderKey, err = base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_PROVIDER_KEY"))
-		if err != nil || len(c.ProviderKey) != 32 {
-			return c, errors.New("MAIL_MCP_PROVIDER_KEY must be a base64-encoded 32 byte encryption key")
-		}
-	}
-	if durable && c.DatabaseURL == "" {
-		return c, errors.New("MAIL_MCP_DATABASE_URL is required for events and mail mutations")
-	}
-	if c.Events {
-		c.Key, err = base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_EVENT_KEY"))
-		if err != nil || len(c.Key) != 32 {
-			return c, errors.New("MAIL_MCP_EVENT_KEY must be a base64-encoded 32 byte encryption key")
-		}
-	}
-	return c, nil
+	return c, err
 }
 
 func env(name, fallback string) string {
-	if val := os.Getenv(name); val != "" {
-		return val
+	if value := os.Getenv(name); value != "" {
+		return value
 	}
 	return fallback
 }
@@ -199,47 +164,6 @@ func validPrincipal(s string) bool {
 func validHTTPS(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.RawQuery == ""
-}
-
-func accounts(allowEmpty bool) ([]domain.Account, error) {
-	raw := []byte(os.Getenv("MAIL_MCP_ACCOUNTS"))
-	if file := os.Getenv("MAIL_MCP_ACCOUNTS_FILE"); file != "" {
-		if len(raw) != 0 {
-			return nil, errors.New("choose one account configuration source")
-		}
-		f, err := os.Open(file)
-		if err != nil {
-			return nil, errors.New("cannot open configured accounts Secret")
-		}
-		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, (128<<10)+1))
-		if err != nil {
-			return nil, errors.New("cannot read configured accounts Secret")
-		}
-	}
-	if len(raw) == 0 && allowEmpty {
-		return nil, nil
-	}
-	var cfg []AccountInput
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if len(raw) > 128<<10 || d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || (!allowEmpty && len(cfg) == 0) || len(cfg) > 32 {
-		return nil, errors.New("account configuration must contain 1–32 valid account objects")
-	}
-	seen := map[string]bool{}
-	out := make([]domain.Account, 0, len(cfg))
-	for i, a := range cfg {
-		account, err := a.Account()
-		if err != nil {
-			return nil, fmt.Errorf("account at position %d: %w", i+1, err)
-		}
-		if seen[account.ID] {
-			return nil, fmt.Errorf("duplicate account ID at position %d", i+1)
-		}
-		seen[account.ID] = true
-		out = append(out, account)
-	}
-	return out, nil
 }
 
 func (a AccountInput) Account() (domain.Account, error) {

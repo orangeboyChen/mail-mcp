@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 )
@@ -24,7 +24,7 @@ func TestConcurrentGORMStartupAndSharedMailboxStorage(t *testing.T) {
 	for i := range stores {
 		wg.Go(func() {
 			<-start
-			stores[i], errors[i] = postgres.Open(ctx, dsn, 4, key, "", "", gateway.Identity{})
+			stores[i], errors[i] = postgres.Open(ctx, dsn, 4, key, mcpauth.Identity{})
 		})
 	}
 	close(start)
@@ -52,7 +52,6 @@ func TestConcurrentGORMStartupAndSharedMailboxStorage(t *testing.T) {
 	_, err = dir.Active(ctx, stores[2].DB)
 	g.Expect(err).To(MatchError(postgres.ErrMailboxStorage))
 
-	_, err = postgres.Open(ctx, dsn, 4, []byte("invalid-aes-key"), "", "", gateway.Identity{})
+	_, err = postgres.Open(ctx, dsn, 4, []byte("invalid-aes-key"), mcpauth.Identity{})
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(postgres.InstallGrantView(ctx, "postgres://[invalid")).To(MatchError("invalid PostgreSQL configuration"))
 }

@@ -14,13 +14,10 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 | Gmail and Google Workspace | `imap.gmail.com:993` | `smtp.gmail.com:465`, implicit TLS | Google OAuth, or an app password where the account policy permits one. |
 | Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
 
-1. Start Mail MCP with the Passkey console enabled and issue a one-time setup token. Register your administrator Passkey on the management origin. [Administration setup](docs/administration.md)
-2. Open **Add mailbox** and enter the provider, email address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. The console stores the credentials encrypted in PostgreSQL. [Mailbox authorization](docs/mailbox-oauth.md)
-3. Connect through the [MCP Auth Sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar) for ChatGPT. With Compose or Kubernetes, the gateway prints the generated `admin` login password once on first startup. Grant `local:admin` access to mailboxes that this login should use. Direct HTTP clients must authenticate with `MAIL_MCP_BEARER_TOKEN`, including on loopback. [Deployment guide](docs/deployment.md)
-
-For a console-free or `-stdio` setup, see the optional [preconfigured mailbox list](docs/configuration.md).
-
-[Configuration reference](docs/configuration.md) · [ChatGPT and provider verification](docs/troubleshooting.md)
+1. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Set `MAIL_MCP_BEARER_TOKEN` for HTTP MCP clients. [Configuration reference](docs/configuration.md)
+2. Start Mail MCP, then issue a one-time setup token with `mail-mcp -admin-setup`. Open `http://localhost:8082/admin/` and register your Passkey. [Deployment guide](docs/deployment.md)
+3. Choose **Add mailbox**. Enter the provider, address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. [Mailbox authorization](docs/mailbox-oauth.md)
+4. Connect to `/mcp` with your bearer token. Use `-stdio` for local process-based clients. [Connection diagnostics](docs/troubleshooting.md)
 
 ## Administration
 

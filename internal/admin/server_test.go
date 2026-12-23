@@ -23,9 +23,9 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/config"
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"github.com/orangeboyChen/mail-mcp/internal/testdb"
 	"gorm.io/gorm"
@@ -57,7 +57,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func adminFixture(t *testing.T) (*Server, *postgres.Store, *checkStub) {
 	t.Helper()
 	g := NewWithT(t)
-	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil, "", "", gateway.Identity{})
+	s, err := postgres.Open(t.Context(), testdb.New(t), 8, nil, mcpauth.Identity{})
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(func() { _ = s.Close() })
 	dir, err := postgres.NewDirectory(s, make([]byte, 32))
@@ -255,7 +255,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	s, store, checker := adminFixture(t)
 	b := testSession(t, s)
 	account := config.AccountInput{ID: "qq", Provider: "qq", Address: "qq@example.invalid", AuthorizationCode: "fixture-private-code",
-		Access: map[string]mail.Permissions{"local:admin": {}}}
+		Access: map[string]mail.Permissions{"direct": {}}}
 	input := mailboxInput{Account: account, Enabled: true}
 	b.send("POST", "/admin/api/mailboxes", map[string]string{"invalid": "field"}, 400)
 	created := b.send("POST", "/admin/api/mailboxes", input, 201)
@@ -298,7 +298,7 @@ func TestMailboxesCRUDAndManagedOAuth(t *testing.T) {
 	b.send("POST", "/admin/api/mailboxes", input, 409)
 
 	oauth := config.AccountInput{ID: "outlook", Provider: "outlook", Address: "mock@example.invalid", OAuth: mail.OAuthClient{ID: "mock-client"},
-		Access: map[string]mail.Permissions{"local:admin": {Send: true}}}
+		Access: map[string]mail.Permissions{"direct": {Send: true}}}
 	out := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: oauth, Enabled: true}, 201))
 	g.Expect(out.Linked).To(BeFalse())
 	target := parse[map[string]string](t, b.send("POST", "/admin/api/mailboxes/outlook/authorize", map[string]any{}, 200))["url"]
@@ -394,7 +394,7 @@ func TestRetiredAuthorizationCannotOverwriteUpdatedMailbox(t *testing.T) {
 	s, store, _ := adminFixture(t)
 	b := testSession(t, s)
 	input := config.AccountInput{ID: "gmail", Provider: "gmail", Address: "mock@example.invalid", OAuth: mail.OAuthClient{ID: "first-client", Secret: "fixture"},
-		Access: map[string]mail.Permissions{"local:admin": {}}}
+		Access: map[string]mail.Permissions{"direct": {}}}
 	created := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: input, Enabled: true}, 201))
 	begin := func() string {
 		target := parse[map[string]string](t, b.send("POST", "/admin/api/mailboxes/gmail/authorize", map[string]any{}, 200))["url"]
@@ -437,7 +437,7 @@ func TestAdminRejectsBadChangesAndShowsAssets(t *testing.T) {
 	account.Address = "valid@example.invalid"
 	account.IMAP = "imap.example.invalid:993"
 	account.SMTP = "smtp.example.invalid:465"
-	account.Access = map[string]mail.Permissions{"local:admin": {}}
+	account.Access = map[string]mail.Permissions{"direct": {}}
 	created := parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", mailboxInput{Account: account, Enabled: true}, 201))
 	account.User = created.User
 	account.SMTPTLS = "insecure"
@@ -466,7 +466,7 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	b := testSession(t, s)
 	input := mailboxInput{Enabled: true, Account: config.AccountInput{
 		Provider: "qq", Address: "mock@example.invalid", AuthorizationCode: "fixture",
-		Access: map[string]mail.Permissions{"local:admin": {}},
+		Access: map[string]mail.Permissions{"direct": {}},
 	}}
 	create := func() mailboxView {
 		return parse[mailboxView](t, b.send("POST", "/admin/api/mailboxes", input, 201))

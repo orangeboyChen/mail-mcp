@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/orangeboyChen/mail-mcp/internal/gateway"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 )
 
 type AllMailSearch struct {
@@ -61,7 +61,7 @@ func (s *Service) SearchAll(ctx context.Context, input AllMailSearch) (AllMailRe
 	if err != nil {
 		return result, err
 	}
-	principal := gateway.From(ctx).Principal
+	principal := mcpauth.From(ctx).Principal
 	var authorized []mail.Account
 	for _, a := range accounts {
 		if _, ok := a.Access[principal]; ok {
