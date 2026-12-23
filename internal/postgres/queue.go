@@ -21,7 +21,11 @@ type AuthTarget struct {
 }
 
 func (s *Store) Targets(ctx context.Context) ([]AuthTarget, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT t.account,t.folder,s.principal,s.grant_id
+	return readTargets(ctx, s.Pool)
+}
+
+func readTargets(ctx context.Context, q Query) ([]AuthTarget, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT t.account,t.folder,s.principal,s.grant_id
 		FROM mail_mcp_targets t JOIN mail_mcp_subscriptions s ON s.id=t.sub_id WHERE s.expires>clock_timestamp()`)
 	if err != nil {
 		return nil, err
@@ -31,6 +35,42 @@ func (s *Store) Targets(ctx context.Context) ([]AuthTarget, error) {
 		err := row.Scan(&t.Account, &t.Folder, &t.Principal, &t.Grant)
 		return t, err
 	})
+}
+
+var ErrWatcherCapacity = errors.New("mail watcher capacity exceeded")
+
+// CheckWatcherCapacity runs after the tentative target writes. A transaction
+// holding the admission lock must commit or roll back without further writes.
+func (s *Store) CheckWatcherCapacity(ctx context.Context, tx pgx.Tx, limit int) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(4227149983)"); err != nil {
+		return err
+	}
+	targets, err := readTargets(ctx, tx)
+	if err != nil {
+		return err
+	}
+	checked := map[gateway.Identity]bool{}
+	unique := map[Target]struct{}{}
+	for _, t := range targets {
+		if _, ok := unique[t.Target]; ok {
+			continue
+		}
+		active, known := checked[t.Identity]
+		if !known {
+			active, err = s.ActiveTx(ctx, tx, t.Identity)
+			if err != nil {
+				return err
+			}
+			checked[t.Identity] = active
+		}
+		if active {
+			unique[t.Target] = struct{}{}
+			if len(unique) > limit {
+				return ErrWatcherCapacity
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) Lease(ctx context.Context, t Target, owner string, duration time.Duration) (Watch, bool, error) {

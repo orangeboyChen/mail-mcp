@@ -178,6 +178,10 @@ type worker struct {
 	account mail.Account
 }
 
+func (s *Service) watcherLimit() int {
+	return max(1, s.MaxWatchers)
+}
+
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.runQueue(ctx) })
@@ -194,6 +198,7 @@ func (s *Service) Run(ctx context.Context) {
 	}()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	overCapacity := false
 	for ctx.Err() == nil {
 		targets, err := s.Store.Targets(ctx)
 		if err != nil {
@@ -210,6 +215,13 @@ func (s *Service) Run(ctx context.Context) {
 				active[t.Target] = a
 			}
 		}
+		if exceeded := len(active) > s.watcherLimit(); exceeded != overCapacity && err == nil {
+			overCapacity = exceeded
+			if exceeded {
+				s.Log.Error("active mail targets exceed configured watcher capacity",
+					"outcome", "watcher_capacity", "active_targets", len(active), "watcher_limit", s.watcherLimit())
+			}
+		}
 		for target, w := range workers {
 			if a, ok := active[target]; !ok || !reflect.DeepEqual(a, w.account) {
 				w.cancel()
@@ -221,7 +233,7 @@ func (s *Service) Run(ctx context.Context) {
 			}
 		}
 		for target, a := range active {
-			if len(workers) >= s.MaxWatchers {
+			if len(workers) >= s.watcherLimit() {
 				break
 			}
 			if _, ok := workers[target]; ok {

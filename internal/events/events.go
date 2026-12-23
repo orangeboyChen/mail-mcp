@@ -299,8 +299,18 @@ func (s *Service) Request(ctx context.Context, id gateway.Identity, method strin
 		}
 		expires = time.Now().UTC().Add(ttl)
 		sub.Expires = expires
-		return s.Store.PutSubscription(ctx, tx, sub, targets, reset)
+		if err := s.Store.PutSubscription(ctx, tx, sub, targets, reset); err != nil {
+			return err
+		}
+		return s.Store.CheckWatcherCapacity(ctx, tx, s.watcherLimit())
 	})
+	if errors.Is(err, postgres.ErrWatcherCapacity) {
+		return nil, &RPCError{
+			Code: -32000, Message: "Mail watcher capacity exceeded",
+			Data: map[string]any{"reason": "watcher_capacity", "limit": s.watcherLimit(),
+				"detail": "Narrow the account or folder filter, or ask the operator to raise MAIL_MCP_WATCHERS on all replicas."},
+		}
+	}
 	if err != nil {
 		return nil, rpcError(-32603, "Subscription storage unavailable")
 	}

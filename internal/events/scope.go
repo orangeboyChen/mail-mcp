@@ -41,6 +41,7 @@ func (s *Service) syncScopes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	deferred := 0
 	for _, a := range accounts {
 		if a.Notifications == nil || !a.Notifications.Enabled {
 			continue
@@ -56,10 +57,17 @@ func (s *Service) syncScopes(ctx context.Context) error {
 			attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := s.syncTarget(attempt, sub.ID, postgres.Target{Account: a.ID, Folder: sub.Folder})
 			cancel()
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, postgres.ErrWatcherCapacity):
+				deferred++
+			case err != nil && ctx.Err() == nil:
 				s.Log.Warn("could not activate mail notification folder")
 			}
 		}
+	}
+	if deferred > 0 && ctx.Err() == nil {
+		s.Log.Warn("mail notification folder activation deferred", "outcome", "watcher_capacity",
+			"pending_activations", deferred, "watcher_limit", s.watcherLimit())
 	}
 	return ctx.Err()
 }
@@ -104,6 +112,9 @@ func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) 
 		if _, ok := rec.Account.Access[sub.Principal]; !ok || !slices.Contains(rec.Account.NotificationFolders(f.Folder), t.Folder) {
 			return nil
 		}
-		return s.Store.AddTargets(ctx, tx, id, []postgres.Baseline{baseline})
+		if err := s.Store.AddTargets(ctx, tx, id, []postgres.Baseline{baseline}); err != nil {
+			return err
+		}
+		return s.Store.CheckWatcherCapacity(ctx, tx, s.watcherLimit())
 	})
 }

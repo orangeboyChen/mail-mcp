@@ -22,6 +22,21 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
 )
 
+type folderSyncLog struct {
+	slog.Handler
+	deferred chan struct{}
+}
+
+func (h folderSyncLog) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "mail notification folder activation deferred" {
+		select {
+		case h.deferred <- struct{}{}:
+		default:
+		}
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
 func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
@@ -36,10 +51,11 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	fake := &receiver{initial: bytes.Repeat([]byte{1}, 32)}
 	hook := httptest.NewTLSServer(fake)
 	defer hook.Close()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	deferred := make(chan struct{}, 1)
+	log := slog.New(folderSyncLog{slog.NewTextHandler(io.Discard, nil), deferred})
 	newEvents := func() *events.Service {
 		return &events.Service{Store: store, Directory: dir, IMAP: adapter, Idle: adapter,
-			Strategy: "imap-idle", MaxWatchers: 3, Client: hook.Client(), Log: log}
+			Strategy: "imap-idle", MaxWatchers: 1, Client: hook.Client(), Log: log}
 	}
 	e := newEvents()
 	svc := &app.Service{Directory: dir, Mailbox: adapter, Store: store, Events: true}
@@ -58,6 +74,21 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	g.Expect(string(denied["error"])).To(ContainSubstring("notifications enabled"))
 	inbox := postgres.Target{Account: account.ID, Folder: "INBOX"}
 	localized := postgres.Target{Account: account.ID, Folder: "中文"}
+	account.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX", "中文"}}
+	rec, err = dir.Update(ctx, account, rec.Version, true)
+	g.Expect(err).NotTo(HaveOccurred())
+	fullCtx, stopFull := context.WithCancel(ctx)
+	fullDone := make(chan struct{})
+	go func() { defer close(fullDone); e.Run(fullCtx) }()
+	func() {
+		defer func() { stopFull(); <-fullDone }()
+		g.Eventually(deferred).WithTimeout(5 * time.Second).Should(Receive())
+		targets, err := store.Targets(ctx)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(targets).To(HaveLen(1))
+		g.Expect(targets[0].Target).To(Equal(inbox))
+	}()
+
 	inbound(t, user, "INBOX", "queued", "Queued before exclusion")
 	w, ok, err := store.Lease(ctx, inbox, "fixture", time.Minute)
 	g.Expect(err).NotTo(HaveOccurred())

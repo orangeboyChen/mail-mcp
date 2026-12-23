@@ -145,7 +145,7 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 	fake := &receiver{initial: []byte("0123456789 synthetic callback key")}
 	hook := httptest.NewTLSServer(fake)
 	defer hook.Close()
-	e := &events.Service{Store: db, Accounts: accounts, IMAP: adapter, Client: hook.Client(), Log: log}
+	e := &events.Service{Store: db, Accounts: accounts, IMAP: adapter, MaxWatchers: 3, Client: hook.Client(), Log: log}
 	svc := &app.Service{Accounts: accounts, Mailbox: adapter, Store: db}
 	gw := reverseGateway(t, transport.HTTP(transport.Server(svc), e, gateway.Auth{GatewayKey: gatewayKey, Grants: db}, log))
 	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}

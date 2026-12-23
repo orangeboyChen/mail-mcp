@@ -20,7 +20,7 @@
 | `MAIL_MCP_TIMEOUT` | `15s`, range 1 second to 2 minutes. Mail operation timeout and EAS network overhead. Callback attempts are capped at 10 seconds. |
 | `MAIL_MCP_HEARTBEAT` | `4m`, range 10 seconds to 20 minutes. IDLE renews after a heartbeat and EAS can negotiate this value. |
 | `MAIL_MCP_CONNECTIONS` | `8`, range 1–64. Concurrent TLS mail connections per operation adapter, separate from long-lived watchers. |
-| `MAIL_MCP_WATCHERS` | `8`, range 1–64 per replica. Watchers hold an expiring database lease per account/folder. |
+| `MAIL_MCP_WATCHERS` | `8`, range 1–64. All replicas must use the same value. This caps the distinct active account/folder targets across the deployment so one healthy replica can serve every admitted subscription. Multiple subscriptions can share a target. Watchers hold an expiring database lease per account/folder. |
 | `MAIL_MCP_DB_CONNECTIONS` | `12`, range 1–100. Events require at least four connections. Use the same configuration across replicas. |
 | `MCP_EVENTS_ALLOWED_CIDRS` | Empty. Comma-separated IPv4 and IPv6 exceptions for intentionally trusted egress routes. In a transparent proxy with Fake-IP DNS, use `198.18.0.0/15`. Every resolved address must pass the same policy. |
 | `MAIL_MCP_LOG_LEVEL` | `info`. Also accepts `debug`, `warn`, and `error`. |
