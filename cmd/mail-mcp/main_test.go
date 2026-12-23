@@ -45,12 +45,14 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			configure(t)
 			t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
 			const bearer = "synthetic-test-bearer-0000000000000"
+			var configuredStore *postgres.Store
 			if authenticated {
 				cfg, err := config.Load()
 				g.Expect(err).NotTo(HaveOccurred())
 				store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
 				g.Expect(err).NotTo(HaveOccurred())
 				defer store.Close()
+				configuredStore = store
 				g.Expect(store.SetTokenGrant(t.Context(), mcpauth.DirectGrant(bearer))).To(Succeed())
 				settings, err := store.Settings(t.Context())
 				g.Expect(err).NotTo(HaveOccurred())
@@ -81,14 +83,23 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			g.Expect(get("localhost:"+port, "/admin/api/session")).To(Equal(200))
 			if authenticated {
 				g.Expect(get(addr, "/metrics")).To(Equal(401))
-				req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/metrics", nil)
-				g.Expect(err).NotTo(HaveOccurred())
-				req.Header.Set("Authorization", "Bearer "+bearer)
-				resp, err := client.Do(req)
-				g.Expect(err).NotTo(HaveOccurred())
-				_, _ = io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
-				g.Expect(resp.StatusCode).To(Equal(200))
+				metrics := func(token string) int {
+					req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/metrics", nil)
+					g.Expect(err).NotTo(HaveOccurred())
+					req.Header.Set("Authorization", "Bearer "+token)
+					resp, err := client.Do(req)
+					g.Expect(err).NotTo(HaveOccurred())
+					defer resp.Body.Close()
+					_, _ = io.Copy(io.Discard, resp.Body)
+					return resp.StatusCode
+				}
+				g.Expect(metrics(bearer)).To(Equal(200))
+				const rotated = "synthetic-rotated-test-token-000000"
+				g.Expect(configuredStore.SetTokenGrant(ctx, mcpauth.DirectGrant(rotated))).To(Succeed())
+				g.Expect(metrics(bearer)).To(Equal(401))
+				g.Expect(metrics(rotated)).To(Equal(200))
+				g.Expect(configuredStore.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_outbox", "unavailable_outbox")).To(Succeed())
+				g.Expect(metrics(rotated)).To(Equal(503))
 			} else {
 				g.Expect(get(addr, "/metrics")).To(Equal(404))
 			}
@@ -180,4 +191,23 @@ func TestSetupAndMailboxAuthorizationFromDatabase(t *testing.T) {
 		defer occupied.Close()
 		g.Expect(run(ctx, false, "gmail", false, address(t), adminAddress)).To(MatchError(ContainSubstring("loopback mailbox authorization port")))
 	}
+}
+
+func TestStartupRejectsInvalidPersistedCallbackNetworks(t *testing.T) {
+	g := NewWithT(t)
+	configure(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
+	cfg, err := config.Load()
+	g.Expect(err).NotTo(HaveOccurred())
+	store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer store.Close()
+	settings, err := store.Settings(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	settings.Settings.CallbackCIDRs = "invalid-prefix"
+	_, err = store.SaveSettings(t.Context(), settings)
+	g.Expect(err).To(MatchError(ContainSubstring("trusted callback CIDRs")))
+	g.Expect(store.DB.WithContext(t.Context()).Table("mail_mcp_settings").Where(postgres.Eq("id", 1)).
+		Select("CallbackCIDRs").Updates(settings.Settings).Error).To(Succeed())
+	g.Expect(run(t.Context(), false, "", false, address(t), address(t))).To(MatchError(ContainSubstring("trusted callback CIDRs")))
 }
