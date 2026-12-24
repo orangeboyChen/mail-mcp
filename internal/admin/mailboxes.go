@@ -228,9 +228,12 @@ func (s *Server) imapResult(w http.ResponseWriter, r *http.Request, account mail
 	case errors.As(err, &detail):
 		phase, reason = detail.Phase, detail.Reason
 		attrs = append(attrs, "imap_status", detail.Status, "imap_code", detail.Code)
+		if detail.AuthMethod != "" {
+			attrs = append(attrs, "imap_auth_method", detail.AuthMethod)
+		}
 		switch {
 		case reason == "authentication_rejected" && account.Provider == mail.ProviderQQ:
-			message = "QQ Mail rejected the IMAP login. Check that IMAP is enabled and use a current client authorization code."
+			message = "QQ Mail rejected the IMAP login. Look up this request in the server logs for the authentication method and IMAP status."
 		case reason == "authentication_rejected":
 			message = "The mail provider rejected the IMAP login. Check the mailbox credentials."
 		case reason == "timeout":

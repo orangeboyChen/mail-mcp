@@ -16,6 +16,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message"
+	"github.com/emersion/go-sasl"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 )
@@ -122,25 +123,37 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 		session.close()
 		return connection{}, failed(setup, "greeting", err)
 	}
-	if account.Provider == mail.ProviderQQ && client.Caps().Has(imap.CapID) {
+	var qqCaps imap.CapSet
+	if account.Provider == mail.ProviderQQ {
+		qqCaps = client.Caps()
+	}
+	if qqCaps.Has(imap.CapID) {
 		// QQ Mail advertises RFC 2971 before login. Identify the client without sending account data in ID.
 		if _, err := client.ID(&imap.IDData{Name: "Mail MCP"}).Wait(); err != nil && !commandRejected(err) {
 			session.close()
 			return connection{}, failed(setup, "identify_client", err)
 		}
 	}
-	if account.OAuth.ID != "" {
+	authMethod := "LOGIN"
+	switch {
+	case account.OAuth.ID != "":
+		authMethod = "XOAUTH2"
 		if token.Value == "" || !token.Expiry.After(time.Now()) {
 			session.close()
 			return connection{}, mail.ErrOAuthRequired
 		}
 		err = client.Authenticate(&mailauth.SASL{User: account.User, Token: token.Value})
-	} else {
+	case qqCaps.Has("AUTH=PLAIN"):
+		authMethod = "AUTHENTICATE PLAIN"
+		err = client.Authenticate(sasl.NewPlainClient("", account.User, account.Password))
+	default:
 		err = client.Login(account.User, account.Password).Wait()
 	}
 	if err != nil || setup.Err() != nil {
 		session.close()
-		return connection{}, failed(setup, "authenticate", err)
+		failure := failed(setup, "authenticate", err)
+		failure.AuthMethod = authMethod
+		return connection{}, failure
 	}
 	return session, nil
 }
