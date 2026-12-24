@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/config"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
@@ -76,7 +78,7 @@ func adminFixture(t *testing.T) (*Server, *postgres.Store, *checkStub) {
 			Body: io.NopCloser(strings.NewReader(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","expires_in":3600}`))}, nil
 	})
 	check := &checkStub{}
-	server, err := New(testOrigin, s, dir, check, m, vault)
+	server, err := New(testOrigin, s, dir, check, m, vault, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	g.Expect(err).NotTo(HaveOccurred())
 	return server, s, check
 }
@@ -190,7 +192,7 @@ func (d device) body(t *testing.T, registration bool, challenge string, count ui
 func TestPasskeyEnrollmentAndLoginAcrossReplicas(t *testing.T) {
 	g := NewWithT(t)
 	s, store, check := adminFixture(t)
-	second, err := New(testOrigin, store, s.directory, check, s.oauth, s.vault)
+	second, err := New(testOrigin, store, s.directory, check, s.oauth, s.vault, s.log)
 	g.Expect(err).NotTo(HaveOccurred())
 	b := testBrowser{t, s.Handler(), map[string]*http.Cookie{}}
 	b.send("GET", "/admin/api/mailboxes", nil, 401)
@@ -325,15 +327,15 @@ func TestAdminSettingsAndFlowLimits(t *testing.T) {
 	ctx := t.Context()
 	s, store, check := adminFixture(t)
 	for _, bad := range []string{"http://admin.example.invalid", "https://mail@example.invalid", "https://admin.example.invalid/subpath", "https://admin.example.invalid?x=y", "https://admin.example.invalid?", "https://admin.example.invalid#"} {
-		_, err := New(bad, store, s.directory, check, s.oauth, s.vault)
+		_, err := New(bad, store, s.directory, check, s.oauth, s.vault, s.log)
 		g.Expect(err).To(HaveOccurred())
 	}
-	_, err := New(testOrigin, nil, s.directory, check, s.oauth, s.vault)
+	_, err := New(testOrigin, nil, s.directory, check, s.oauth, s.vault, s.log)
 	g.Expect(err).To(HaveOccurred())
-	local, err := New("http://localhost:8081", store, s.directory, check, s.oauth, s.vault)
+	local, err := New("http://localhost:8081", store, s.directory, check, s.oauth, s.vault, s.log)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(local.cookieName("session")).To(Equal("mail-mcp-local-session"))
-	nonstandard, err := New("https://admin.example.invalid:8443", store, s.directory, check, s.oauth, s.vault)
+	nonstandard, err := New("https://admin.example.invalid:8443", store, s.directory, check, s.oauth, s.vault, s.log)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(nonstandard.origin).To(Equal("https://admin.example.invalid:8443"))
 	g.Expect(nonstandard.engine.Config.RPID).To(Equal("admin.example.invalid"))
@@ -466,6 +468,8 @@ func TestAdminRejectsBadChangesAndShowsAssets(t *testing.T) {
 func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	g := NewWithT(t)
 	s, _, check := adminFixture(t)
+	var logs bytes.Buffer
+	s.log = slog.New(slog.NewJSONHandler(&logs, nil))
 	b := testSession(t, s)
 	input := mailboxInput{Enabled: true, Account: config.AccountInput{
 		Provider: "qq", Address: "mock@example.invalid", AuthorizationCode: "fixture",
@@ -481,19 +485,33 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	g.Expect(a.Notifications).To(Equal(&mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX"}}))
 	path := "/admin/api/mailboxes/" + a.ID
 	check.folders = []mail.FolderInfo{{Name: "中文"}, {Name: "Inbox"}, {Name: "INBOX"}, {Name: "Parent", Attributes: []string{"\\NOSELECT"}},
-		{Name: "Missing", Attributes: []string{"\\NonExistent"}}, {Name: "invalid\n"}}
+		{Name: "Missing", Attributes: []string{"\\NonExistent"}}, {Name: "invalid\n"},
+		{Name: "Quarantine", Attributes: []string{"\\Junk"}}, {Name: "垃圾邮件"}}
 	list := parse[map[string][]string](t, b.send("GET", path+"/folders", nil, 200))
 	g.Expect(list["folders"]).To(Equal([]string{"INBOX", "中文"}))
+	g.Expect(list["junk_folders"]).To(Equal([]string{"Quarantine", "垃圾邮件"}))
 	check.err = mail.ErrOAuthRequired
 	b.send("GET", path+"/folders", nil, 409)
-	check.err = mail.ErrUnavailable
-	b.send("GET", path+"/folders", nil, 502)
+	check.err = &imapmail.Failure{Phase: "authenticate", Reason: "authentication_rejected", Status: "NO", Code: "AUTHENTICATIONFAILED"}
+	rejected := b.send("GET", path+"/folders", nil, 502)
+	requestID := rejected.Header().Get("X-Request-Id")
+	g.Expect(requestID).NotTo(BeEmpty())
+	g.Expect(rejected.Body.String()).To(ContainSubstring("QQ Mail rejected the IMAP login"))
+	g.Expect(rejected.Body.String()).To(ContainSubstring(requestID))
+	g.Expect(logs.String()).To(And(ContainSubstring(requestID), ContainSubstring(a.ID),
+		ContainSubstring(`"operation":"sync_folders"`), ContainSubstring(`"phase":"authenticate"`),
+		ContainSubstring(`"imap_code":"AUTHENTICATIONFAILED"`)))
+	check.err = errors.New("unsanitized provider text with sensitive credential")
+	probe := b.send("POST", path+"/check", map[string]any{}, 502)
+	g.Expect(probe.Body.String()).NotTo(ContainSubstring("sensitive credential"))
+	g.Expect(logs.String()).NotTo(ContainSubstring("sensitive credential"))
+	g.Expect(logs.String()).NotTo(ContainSubstring(a.Address))
 	b.send("GET", "/admin/api/mailboxes/missing/folders", nil, 404)
 
 	next := input.Account
 	next.ID, next.User, next.IMAP, next.SMTP, next.SMTPTLS = a.ID, a.User, a.IMAP, a.SMTP, a.SMTPTLS
 	next.DisplayName = "  我的邮箱  "
-	next.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"中文", "inbox", "INBOX"}}
+	next.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"中文", "inbox", "INBOX", "Spam"}}
 	update := func(code int) *httptest.ResponseRecorder {
 		return b.send("PUT", path, mailboxInput{Account: next, Version: a.Version, Enabled: true}, code)
 	}
@@ -507,6 +525,8 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	next.Notifications.Folders = nil
 	update(400)
 	next.Notifications.Folders = []string{"\n"}
+	update(400)
+	next.Notifications.Folders = []string{"Spam"}
 	update(400)
 }
 

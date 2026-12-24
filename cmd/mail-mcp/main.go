@@ -186,7 +186,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 		}
 		consoleOrigin = "http://localhost:" + port
 	}
-	console, err := admin.New(consoleOrigin, store, directory, imap, mailOAuth, vault)
+	console, err := admin.New(consoleOrigin, store, directory, imap, mailOAuth, vault, log)
 	if err != nil {
 		return fmt.Errorf("configure console (MAIL_MCP_ADMIN_ORIGIN): %w", err)
 	}

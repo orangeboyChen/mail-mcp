@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -30,6 +31,7 @@ type mailboxCheck interface {
 }
 
 type Server struct {
+	log          *slog.Logger
 	store        *postgres.Store
 	db           *gorm.DB
 	directory    *postgres.Directory
@@ -41,7 +43,7 @@ type Server struct {
 	secure       bool
 }
 
-func New(origin string, store *postgres.Store, directory *postgres.Directory, imap mailboxCheck, oauth *mailauth.Manager, vault *postgres.ProviderVault) (*Server, error) {
+func New(origin string, store *postgres.Store, directory *postgres.Directory, imap mailboxCheck, oauth *mailauth.Manager, vault *postgres.ProviderVault, log *slog.Logger) (*Server, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") || (u.Path != "" && u.Path != "/") ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !strings.EqualFold(u.Hostname(), "localhost"))) {
@@ -62,7 +64,7 @@ func New(origin string, store *postgres.Store, directory *postgres.Directory, im
 	if err != nil {
 		return nil, errors.New("cannot configure the administration Passkey origin")
 	}
-	return &Server{store: store, db: store.DB, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine,
+	return &Server{store: store, db: store.DB, directory: directory, imap: imap, oauth: oauth, vault: vault, engine: engine, log: log,
 		host: host, origin: origin, secure: u.Scheme == "https"}, nil
 }
 

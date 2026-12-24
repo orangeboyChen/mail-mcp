@@ -69,6 +69,9 @@ type NotificationPolicy struct {
 }
 
 func (a Account) NotificationFolders(filter string) []string {
+	if IsJunkFolder(filter) {
+		return nil
+	}
 	p := a.Notifications
 	if p == nil {
 		return []string{Folder(filter)}
@@ -77,6 +80,9 @@ func (a Account) NotificationFolders(filter string) []string {
 		return nil
 	}
 	if filter == "" {
+		if slices.ContainsFunc(p.Folders, IsJunkFolder) {
+			return slices.DeleteFunc(slices.Clone(p.Folders), IsJunkFolder)
+		}
 		return p.Folders
 	}
 	if slices.Contains(p.Folders, filter) {
@@ -125,6 +131,19 @@ func Folder(s string) string {
 	return s
 }
 
+func IsJunkFolder(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range []string{"[gmail]/", "[google mail]/", "inbox/", "inbox."} {
+		name = strings.TrimPrefix(name, prefix)
+	}
+	switch name {
+	case "junk", "junk email", "junk e-mail", "spam", "bulk mail", "垃圾邮件", "垃圾郵件", "垃圾信件":
+		return true
+	default:
+		return false
+	}
+}
+
 type FolderInfo struct {
 	Name       string   `json:"name"`
 	Attributes []string `json:"attributes"`
@@ -133,6 +152,12 @@ type FolderInfo struct {
 func (f FolderInfo) Selectable() bool {
 	return ValidFolder(f.Name) && !slices.ContainsFunc(f.Attributes, func(attr string) bool {
 		return strings.EqualFold(attr, "\\Noselect") || strings.EqualFold(attr, "\\NonExistent")
+	})
+}
+
+func (f FolderInfo) Junk() bool {
+	return IsJunkFolder(f.Name) || slices.ContainsFunc(f.Attributes, func(attr string) bool {
+		return strings.EqualFold(attr, "\\Junk")
 	})
 }
 
@@ -148,6 +173,12 @@ type Message struct {
 	InReplyTo  []string  `json:"in_reply_to,omitempty"`
 	Flags      []string  `json:"flags,omitempty"`
 	Received   time.Time `json:"received"`
+}
+
+func (m Message) Junk() bool {
+	return slices.ContainsFunc(m.Flags, func(flag string) bool {
+		return strings.EqualFold(flag, "$Junk")
+	})
 }
 
 type Search struct {
@@ -215,6 +246,7 @@ type Arrival struct {
 }
 
 type Incoming interface {
+	JunkFolder(context.Context, Account, string) (bool, error)
 	Snapshot(context.Context, Account, string) (Snapshot, error)
 	Scan(context.Context, Account, string, uint32, uint32, uint32) ([]Arrival, Snapshot, error)
 }

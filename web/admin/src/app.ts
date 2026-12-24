@@ -151,7 +151,6 @@ function editor(a?: Mailbox) {
         ${selectField("Provider", "provider", a?.provider ?? "qq", labels, !!a)}
         ${field("Display name", "display-name", a?.display_name, { placeholder: "Defaults to email address" })}
         ${field("Email address", "address", a?.address, { type: "email", required: true, disabled: !!a })}
-        ${field("Login username", "username", a?.user, { placeholder: "Defaults to email address", disabled: !!a })}
         <label class="check field-full"><input id="enabled" type="checkbox" ${a?.enabled !== false ? "checked" : ""}> Enable mailbox</label>
       </div></section>
       <section class="form-section"><div class="credentials"><h3>Mail provider sign-in</h3>
@@ -171,16 +170,20 @@ function editor(a?: Mailbox) {
           <div id="folder-options">${folderOptions(a?.notifications?.folders ?? ["INBOX"], a?.notifications?.folders ?? ["INBOX"])}</div>
         </fieldset>
         <p class="folder-status" id="folder-status" role="status">${a ? "" : "Add this mailbox to sync its other folders."}</p>
+        <p class="folder-status">Junk folders are excluded from notifications.</p>
       </section>
-      <details class="form-section"><summary>Server and folder settings</summary>
+      <div id="mail-server-fields"></div>
+      <details class="form-section"><summary>Folder and push settings</summary>
         <div class="field-grid">
-          ${field("IMAP address", "imap", a?.imap, { disabled: !!a })}${field("SMTP address", "smtp", a?.smtp)}
-          ${selectField("SMTP security", "smtp-tls", a?.smtp_tls, { "": "Provider default", implicit: "Implicit TLS", starttls: "STARTTLS" })}
           ${selectField("Event source", "event-source", a?.event_source, { "": "Service default", auto: "Auto", "imap-idle": "IMAP IDLE", eas: "ActiveSync" })}
           ${field("Drafts folder", "drafts", a?.drafts)}${field("Trash folder", "trash", a?.trash)}
-          ${field("ActiveSync endpoint", "eas-url", a?.eas_url, { type: "url" })}${field("ActiveSync user", "eas-user", a?.eas_user)}
-          ${field("ActiveSync password", "eas-password", "", { type: "password" })}${field("ActiveSync version", "eas-version", a?.eas_version)}
         </div>
+        <details><summary>ActiveSync</summary>
+          <div class="field-grid">
+            ${field("ActiveSync endpoint", "eas-url", a?.eas_url, { type: "url" })}${field("ActiveSync user", "eas-user", a?.eas_user)}
+            ${field("ActiveSync password", "eas-password", "", { type: "password" })}${field("ActiveSync version", "eas-version", a?.eas_version)}
+          </div>
+        </details>
       </details>
       <footer class="sheet-footer">
         ${a ? '<button class="delete-link" id="delete-mailbox" type="button">Delete mailbox</button>' : "<span></span>"}
@@ -203,6 +206,14 @@ function credentials(provider: Provider, a?: Mailbox, mode = a?.oauth_client_id 
   if (picker) picker.onchange = () => credentials(provider, a, picker.value);
 }
 
+function serverFields(provider: Provider, a?: Mailbox) {
+  node("mail-server-fields").innerHTML = provider === "generic" ? `<section class="form-section"><h3>Mail servers</h3><div class="field-grid">
+    ${field("Login username", "username", a?.user, { placeholder: "Defaults to email address", disabled: !!a })}
+    ${field("IMAP address", "imap", a?.imap, { required: !a, disabled: !!a })}${field("SMTP address", "smtp", a?.smtp, { required: true })}
+    ${selectField("SMTP security", "smtp-tls", a?.smtp_tls, { "": "Provider default", implicit: "Implicit TLS", starttls: "STARTTLS" })}
+  </div></section>` : "";
+}
+
 function value(id: string) { return document.querySelector<HTMLInputElement>("#" + id)?.value.trim() ?? ""; }
 
 function folderOptions(folders: string[], checked: string[], unavailable = false) {
@@ -223,9 +234,11 @@ async function syncFolders(path: string, button: HTMLButtonElement) {
   button.disabled = true;
   status.textContent = "Syncing folders…";
   try {
-    const { folders } = await api<{ folders: string[] }>(path + "/folders");
-    list.innerHTML = folderOptions(folders, selectedFolders(list), true);
-    status.textContent = folders.length ? "" : "No selectable folders returned by IMAP.";
+    const { folders, junk_folders } = await api<{ folders: string[]; junk_folders?: string[] }>(path + "/folders");
+    const excluded = new Set(junk_folders);
+    const checked = selectedFolders(list).filter((folder) => !excluded.has(folder));
+    list.innerHTML = folderOptions(folders, checked, true);
+    status.textContent = folders.length ? "" : "No folders are available for notifications.";
   } catch (error) {
     if (error instanceof RequestError && error.status === 401 && button.isConnected) {
       await load();
@@ -243,6 +256,8 @@ function inputAccount(a?: Mailbox) {
     send: node<HTMLInputElement>("send").checked,
   } };
   const oauth = value("oauth-client-id");
+  const provider = value("provider");
+  const custom = provider === "generic";
   const notifications = { enabled: node<HTMLInputElement>("notify-mailbox").checked, folders: selectedFolders() };
   if (notifications.enabled && !notifications.folders.length) throw new Error("Select a folder for notifications.");
   if (notifications.folders.length > 32) throw new Error("Select up to 32 folders for notifications.");
@@ -250,10 +265,14 @@ function inputAccount(a?: Mailbox) {
     enabled: node<HTMLInputElement>("enabled").checked,
     version: a?.version ?? 0,
     account: {
-      id: a?.id, display_name: value("display-name"), notifications, provider: value("provider"), address: value("address"), user: value("username"),
+      id: a?.id, display_name: value("display-name"), notifications, provider, address: value("address"),
+      user: custom ? value("username") : a?.user ?? "",
       authorization_code: value("mail-password"),
       oauth: oauth ? { client_id: oauth, client_secret: value("oauth-client-secret") } : {},
-      imap: value("imap"), smtp: value("smtp"), smtp_tls: value("smtp-tls"), event_source: value("event-source"),
+      imap: custom ? value("imap") : a?.imap ?? "",
+      smtp: custom ? value("smtp") : a?.smtp ?? "",
+      smtp_tls: custom ? value("smtp-tls") : a?.smtp_tls ?? "",
+      event_source: value("event-source"),
       drafts: value("drafts"), trash: value("trash"), eas_url: value("eas-url"), eas_user: value("eas-user"),
       eas_password: value("eas-password"), eas_version: value("eas-version"), access,
     },
@@ -275,7 +294,11 @@ function render() {
   if (!form) return;
   const provider = node<HTMLSelectElement>("provider");
   credentials(provider.value as Provider, a);
-  provider.onchange = () => credentials(provider.value as Provider);
+  serverFields(provider.value as Provider, a);
+  provider.onchange = () => {
+    credentials(provider.value as Provider);
+    serverFields(provider.value as Provider);
+  };
   const notifications = node<HTMLInputElement>("notify-mailbox");
   const folders = node<HTMLFieldSetElement>("notification-folders");
   folders.disabled = !notifications.checked;

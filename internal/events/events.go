@@ -277,14 +277,17 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 				return nil
 			}
 			folders := a.NotificationFolders(p.Arguments.Folder)
-			scoped = scoped || len(folders) > 0
 			start := len(targets)
 			for _, folder := range folders {
 				t := postgres.Target{Account: a.ID, Folder: folder}
 				if existing[t] {
+					scoped = true
 					continue
 				}
 				baseline, err := s.baseline(ctx, tx, a, t)
+				if errors.Is(err, errJunkFolder) {
+					continue
+				}
 				if errors.Is(err, errBaseline) {
 					problem = rpcError(-32603, "Could not establish the mailbox UID baseline")
 					return nil
@@ -292,6 +295,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 				if err != nil {
 					return err
 				}
+				scoped = true
 				targets = append(targets, baseline)
 			}
 			if s.Directory != nil && len(targets) > start {
@@ -383,6 +387,17 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 			s.Dropped.Add(1)
 			return s.Store.Finish(ctx, tx, d, 0)
 		}
+		junk, err := s.IMAP.JunkFolder(ctx, a, d.Folder)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return s.retryDelivery(ctx, tx, d)
+		}
+		if junk {
+			s.Dropped.Add(1)
+			return s.Store.Finish(ctx, tx, d, 0)
+		}
 		key, err := s.Store.Decrypt(d.ID, d.Secret)
 		if err != nil {
 			return err
@@ -403,21 +418,28 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 			s.Dropped.Add(1)
 			return s.Store.Unsubscribe(ctx, tx, d.ID)
 		}
-		var delay time.Duration
 		if out.Reason == "success" {
 			s.Delivered.Add(1)
-		} else if d.Attempts < 5 && (out.Status == 0 || out.Status == 408 || out.Status == 429 || out.Status >= 500) {
-			delay = time.Minute << d.Attempts
-			s.Retried.Add(1)
+		} else if out.Status == 0 || out.Status == 408 || out.Status == 429 || out.Status >= 500 {
+			return s.retryDelivery(ctx, tx, d)
 		} else {
 			s.Dropped.Add(1)
 		}
-		return s.Store.Finish(ctx, tx, d, delay)
+		return s.Store.Finish(ctx, tx, d, 0)
 	})
 	if errors.Is(err, errPaused) {
 		return false, nil
 	}
 	return worked, err
+}
+
+func (s *Service) retryDelivery(ctx context.Context, tx *gorm.DB, d postgres.Delivery) error {
+	if d.Attempts >= 5 {
+		s.Dropped.Add(1)
+		return s.Store.Finish(ctx, tx, d, 0)
+	}
+	s.Retried.Add(1)
+	return s.Store.Finish(ctx, tx, d, time.Minute<<d.Attempts)
 }
 
 var errPaused = errors.New("event delivery paused")

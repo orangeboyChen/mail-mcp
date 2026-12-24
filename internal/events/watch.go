@@ -131,7 +131,7 @@ func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, w postgres.Watch, la
 			return err
 		}
 		for _, r := range rows {
-			if r.UID < max(first, w.Next) || r.UID > last || !f.match(r.Message) {
+			if r.UID < max(first, w.Next) || r.UID > last || r.Message.Junk() || !f.match(r.Message) {
 				continue
 			}
 			suppressed, err := s.Store.Suppressed(ctx, tx, w.Account, r.Message.MessageID)
