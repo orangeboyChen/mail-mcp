@@ -151,11 +151,6 @@ func (s *Store) Decrypt(id string, encrypted []byte) ([]byte, error) {
 	return decrypt(s.seal, id, encrypted)
 }
 
-func (s *Store) SetPoolLimit(max int) {
-	s.pool.SetMaxOpenConns(max)
-	s.pool.SetMaxIdleConns(max)
-}
-
 type Target struct{ Account, Folder string }
 
 type Baseline struct {

@@ -521,17 +521,20 @@ func TestConsoleSettings(t *testing.T) {
 	session.send("POST", path+"/token", map[string]any{}, 404)
 	session.send("DELETE", path+"/token", map[string]any{}, 404)
 	view := session.send("GET", path, nil, 200)
-	g.Expect(view.Body.String()).NotTo(ContainSubstring("token_configured"))
+	raw := parse[map[string]json.RawMessage](t, view)
+	var fields map[string]bool
+	g.Expect(json.Unmarshal(raw["settings"], &fields)).To(Succeed())
+	g.Expect(fields).To(Equal(map[string]bool{"events": true}))
+	g.Expect(raw).NotTo(HaveKey("token_configured"))
 	first := parse[postgres.SettingsRevision](t, view)
 	g.Expect(first.Settings.Events).To(BeTrue())
 	session.send("PUT", path, map[string]any{"unknown": true}, 400)
-	bad := first
-	bad.Settings.Watchers = 0
-	session.send("PUT", path, bad, 400)
+	session.send("PUT", path, map[string]any{"version": first.Version, "settings": map[string]any{}}, 400)
+	session.send("PUT", path, map[string]any{
+		"version": first.Version, "settings": map[string]any{"events": false, "metrics": true},
+	}, 400)
 	next := first
 	next.Settings.Events = false
-	next.Settings.Metrics = true
-	next.Settings.Watchers = 15
 	saved := parse[postgres.SettingsRevision](t, session.send("PUT", path, next, 200))
 	g.Expect(saved.Version).To(Equal(first.Version + 1))
 	g.Expect(saved.Settings).To(Equal(next.Settings))
