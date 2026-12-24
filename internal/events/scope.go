@@ -14,8 +14,16 @@ import (
 )
 
 var errBaseline = errors.New("could not establish the mailbox UID baseline")
+var errJunkFolder = errors.New("junk folders do not send notifications")
 
 func (s *Service) baseline(ctx context.Context, tx *gorm.DB, a mail.Account, t postgres.Target) (postgres.Baseline, error) {
+	junk, err := s.IMAP.JunkFolder(ctx, a, t.Folder)
+	if err != nil {
+		return postgres.Baseline{}, errBaseline
+	}
+	if junk {
+		return postgres.Baseline{}, errJunkFolder
+	}
 	if err := s.Store.LockTarget(ctx, tx, t); err != nil {
 		return postgres.Baseline{}, err
 	}
@@ -106,6 +114,9 @@ func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) 
 			return nil
 		}
 		baseline, err := s.baseline(ctx, tx, a, t)
+		if errors.Is(err, errJunkFolder) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

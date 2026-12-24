@@ -481,9 +481,11 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	g.Expect(a.Notifications).To(Equal(&mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX"}}))
 	path := "/admin/api/mailboxes/" + a.ID
 	check.folders = []mail.FolderInfo{{Name: "中文"}, {Name: "Inbox"}, {Name: "INBOX"}, {Name: "Parent", Attributes: []string{"\\NOSELECT"}},
-		{Name: "Missing", Attributes: []string{"\\NonExistent"}}, {Name: "invalid\n"}}
+		{Name: "Missing", Attributes: []string{"\\NonExistent"}}, {Name: "invalid\n"},
+		{Name: "Quarantine", Attributes: []string{"\\Junk"}}, {Name: "垃圾邮件"}}
 	list := parse[map[string][]string](t, b.send("GET", path+"/folders", nil, 200))
 	g.Expect(list["folders"]).To(Equal([]string{"INBOX", "中文"}))
+	g.Expect(list["junk_folders"]).To(Equal([]string{"Quarantine", "垃圾邮件"}))
 	check.err = mail.ErrOAuthRequired
 	b.send("GET", path+"/folders", nil, 409)
 	check.err = mail.ErrUnavailable
@@ -493,7 +495,7 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	next := input.Account
 	next.ID, next.User, next.IMAP, next.SMTP, next.SMTPTLS = a.ID, a.User, a.IMAP, a.SMTP, a.SMTPTLS
 	next.DisplayName = "  我的邮箱  "
-	next.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"中文", "inbox", "INBOX"}}
+	next.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"中文", "inbox", "INBOX", "Spam"}}
 	update := func(code int) *httptest.ResponseRecorder {
 		return b.send("PUT", path, mailboxInput{Account: next, Version: a.Version, Enabled: true}, code)
 	}
@@ -507,6 +509,8 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	next.Notifications.Folders = nil
 	update(400)
 	next.Notifications.Folders = []string{"\n"}
+	update(400)
+	next.Notifications.Folders = []string{"Spam"}
 	update(400)
 }
 

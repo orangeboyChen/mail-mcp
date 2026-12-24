@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
@@ -162,4 +163,102 @@ func TestManagedFoldersChangeActiveSubscriptions(t *testing.T) {
 	g.Expect(search.Groups[0].Messages).To(HaveLen(2))
 	unsub := call("events/unsubscribe", nil)
 	g.Expect(unsub["result"]).NotTo(BeNil(), string(unsub["error"]))
+}
+
+type junkFolderSession struct {
+	imapserver.Session
+	folder      string
+	unavailable *atomic.Bool
+}
+
+func (s junkFolderSession) List(w *imapserver.ListWriter, ref string, patterns []string, options *imap.ListOptions) error {
+	if options != nil && options.ReturnSpecialUse && slices.Equal(patterns, []string{s.folder}) {
+		if s.unavailable.Load() {
+			return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Temporary list failure"}
+		}
+		return w.WriteList(&imap.ListData{Mailbox: s.folder, Delim: '/', Attrs: []imap.MailboxAttr{imap.MailboxAttrJunk}})
+	}
+	return s.Session.List(w, ref, patterns, options)
+}
+
+func TestJunkFolderAndMessageNotificationsAreSuppressed(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	store := db(t)
+	const markedFolder = "Quarantine"
+	var unavailable atomic.Bool
+	adapter, account, mailbox := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapListExtended: {}, imap.CapSpecialUse: {}}, func(session imapserver.Session) imapserver.Session {
+		return junkFolderSession{Session: session, folder: markedFolder, unavailable: &unavailable}
+	})
+	g.Expect(mailbox.Create(markedFolder, nil)).To(Succeed())
+	g.Expect(mailbox.Create("Spam", nil)).To(Succeed())
+	account.Notifications = &mail.NotificationPolicy{Enabled: true, Folders: []string{"INBOX", "Spam", markedFolder}}
+
+	fake := &receiver{initial: bytes.Repeat([]byte{1}, 32)}
+	hook := httptest.NewTLSServer(fake)
+	defer hook.Close()
+	event := &events.Service{Store: store, Accounts: []mail.Account{account}, IMAP: adapter, Client: hook.Client(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), MaxWatchers: 3}
+	owner := mcpauth.Identity{Principal: principal, Grant: grant}
+	subscribe := func(folder string) (any, *events.RPCError) {
+		raw, err := json.Marshal(map[string]any{"name": events.Name, "arguments": map[string]string{"folder": folder},
+			"delivery": map[string]string{"mode": "webhook", "url": hook.URL,
+				"secret": "whsec_" + base64.StdEncoding.EncodeToString(fake.initial)}})
+		g.Expect(err).NotTo(HaveOccurred())
+		return event.Request(ctx, owner, "events/subscribe", raw)
+	}
+	for _, folder := range []string{"Spam", markedFolder} {
+		_, problem := subscribe(folder)
+		g.Expect(problem).NotTo(BeNil(), folder)
+		g.Expect(problem.Message).To(ContainSubstring("notifications enabled"))
+	}
+
+	_, problem := subscribe("")
+	g.Expect(problem).To(BeNil())
+	targets, err := store.Targets(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(targets).To(HaveLen(1))
+	g.Expect(targets[0].Target).To(Equal(postgres.Target{Account: account.ID, Folder: "INBOX"}))
+
+	inbound(t, mailbox, "INBOX", "marked-junk", "Junk in Inbox", imap.FlagJunk)
+	clean := inbound(t, mailbox, "INBOX", "regular", "Ordinary inbox mail")
+	watch, ok, err := store.Lease(ctx, targets[0].Target, "fixture", time.Minute)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ok).To(BeTrue())
+	g.Expect(event.Reconcile(ctx, watch, account)).To(Succeed())
+	store.Release(ctx, watch)
+	_, queue, _, err := store.QueueStats(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(queue).To(Equal(1))
+
+	var sub postgres.Subscription
+	g.Expect(store.DB.WithContext(ctx).Take(&sub).Error).To(Succeed())
+	g.Expect(store.SubscriptionTx(ctx, sub.ID, func(tx *gorm.DB) error {
+		return store.Enqueue(ctx, tx, sub.ID, account.ID, markedFolder, "old-junk-event",
+			[]byte(`{"eventId":"old-junk-event","name":"email.received","data":{"folder":"Quarantine"}}`))
+	})).To(Succeed())
+	scheduleJunkNow := func() {
+		g.Expect(store.DB.WithContext(ctx).Table("mail_mcp_outbox").Where(postgres.Eq("event_id", "old-junk-event")).
+			Update("next_attempt", time.Now().Add(-time.Second)).Error).NotTo(HaveOccurred())
+	}
+	deliver := func() {
+		g.Eventually(func(g Gomega) {
+			worked, err := event.Deliver(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(worked).To(BeTrue())
+		}).Should(Succeed())
+	}
+	scheduleJunkNow()
+	unavailable.Store(true)
+	deliver()
+	g.Expect(event.Retried.Load()).To(Equal(uint64(1)))
+	deliver()
+	unavailable.Store(false)
+	scheduleJunkNow()
+	deliver()
+	g.Expect(event.Dropped.Load()).To(Equal(uint64(1)))
+	_, deliveries := fake.snapshot()
+	g.Expect(deliveries).To(HaveLen(1))
+	expected := mail.Location{Account: account.ID, Folder: "INBOX", Epoch: clean.UIDValidity, UID: uint32(clean.UID)}.ID()
+	g.Expect(string(deliveries[0].Body)).To(ContainSubstring(expected))
 }

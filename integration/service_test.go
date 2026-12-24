@@ -119,10 +119,10 @@ type literal struct{ *bytes.Reader }
 
 func (r literal) Size() int64 { return r.Reader.Size() }
 
-func inbound(t *testing.T, u *imapmemserver.User, folder, id, subject string) *imap.AppendData {
+func inbound(t *testing.T, u *imapmemserver.User, folder, id, subject string, flags ...imap.Flag) *imap.AppendData {
 	t.Helper()
 	body := fmt.Sprintf("From: sender@example.invalid\r\nTo: mock@example.invalid\r\nCc: team@example.invalid\r\nSubject: %s\r\nMessage-ID: <%s@example.invalid>\r\nReferences: <original@example.invalid>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain; charset=gb18030\r\nContent-Transfer-Encoding: base64\r\n\r\n1tDOxA==\r\n--test\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''%%E4%%B8%%AD.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--test--\r\n", subject, id)
-	out, err := u.Append(folder, literal{bytes.NewReader([]byte(body))}, &imap.AppendOptions{Time: time.Now()})
+	out, err := u.Append(folder, literal{bytes.NewReader([]byte(body))}, &imap.AppendOptions{Time: time.Now(), Flags: flags})
 	NewWithT(t).Expect(err).NotTo(HaveOccurred())
 	return out
 }

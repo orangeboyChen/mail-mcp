@@ -214,10 +214,31 @@ func (a *Adapter) Check(ctx context.Context, account mail.Account) error {
 	})
 }
 
-func (a *Adapter) Folders(ctx context.Context, account mail.Account) (out []mail.FolderInfo, err error) {
+func (a *Adapter) Folders(ctx context.Context, account mail.Account) ([]mail.FolderInfo, error) {
+	return a.listFolders(ctx, account, "*")
+}
+
+func (a *Adapter) JunkFolder(ctx context.Context, account mail.Account, folder string) (bool, error) {
+	if mail.IsJunkFolder(folder) {
+		return true, nil
+	}
+	if folder == "INBOX" {
+		return false, nil
+	}
+	folders, err := a.listFolders(ctx, account, folder)
+	return slices.ContainsFunc(folders, func(info mail.FolderInfo) bool {
+		return info.Name == folder && info.Junk()
+	}), err
+}
+
+func (a *Adapter) listFolders(ctx context.Context, account mail.Account, pattern string) (out []mail.FolderInfo, err error) {
 	out = []mail.FolderInfo{}
 	err = a.run(ctx, account, func(c *imapclient.Client) error {
-		list := c.List("", "*", nil)
+		var options *imap.ListOptions
+		if c.Caps().Has(imap.CapSpecialUse) {
+			options = &imap.ListOptions{ReturnSpecialUse: true}
+		}
+		list := c.List("", pattern, options)
 		for item := list.Next(); item != nil; item = list.Next() {
 			if len(out) >= 1000 {
 				break

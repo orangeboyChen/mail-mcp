@@ -192,14 +192,20 @@ func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
 		imapError(w, err)
 		return
 	}
-	names := []string{}
+	names, junk := []string{}, []string{}
 	for _, folder := range folders {
-		if folder.Selectable() {
-			names = append(names, mail.Folder(folder.Name))
+		if !folder.Selectable() {
+			continue
 		}
+		if folder.Junk() {
+			junk = append(junk, mail.Folder(folder.Name))
+			continue
+		}
+		names = append(names, mail.Folder(folder.Name))
 	}
 	slices.Sort(names)
-	jsonReply(w, 200, map[string]any{"folders": slices.Compact(names)})
+	slices.Sort(junk)
+	jsonReply(w, 200, map[string]any{"folders": slices.Compact(names), "junk_folders": slices.Compact(junk)})
 }
 
 func imapError(w http.ResponseWriter, err error) {

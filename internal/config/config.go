@@ -135,7 +135,12 @@ func (a AccountInput) Account() (domain.Account, error) {
 			if !domain.ValidFolder(folder) {
 				return domain.Account{}, errors.New("invalid notification folder")
 			}
-			policy.Folders = append(policy.Folders, domain.Folder(folder))
+			if !domain.IsJunkFolder(folder) {
+				policy.Folders = append(policy.Folders, domain.Folder(folder))
+			}
+		}
+		if policy.Enabled && len(policy.Folders) == 0 {
+			return domain.Account{}, errors.New("select a non-junk folder for notifications")
 		}
 		slices.Sort(policy.Folders)
 		policy.Folders = slices.Compact(policy.Folders)
