@@ -25,6 +25,7 @@ import (
 	"github.com/emersion/go-sasl"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
+	"github.com/orangeboyChen/mail-mcp/internal/config"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
@@ -223,6 +224,95 @@ func TestMixedMailboxesAndOneSubscription(t *testing.T) {
 		g.Expect(smtp.Send(ctx, account, item)).To(Succeed(), account.Provider)
 		g.Eventually(receivedSMTP).Should(Receive(ContainSubstring("synthetic@example.invalid")))
 	}
+}
+
+func TestAliyunAndNetEaseIncomingMailEvents(t *testing.T) {
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := db(t)
+	directory, err := postgres.NewDirectory(store, make([]byte, 32))
+	g.Expect(err).NotTo(HaveOccurred())
+
+	idling := make(chan *imapserver.UpdateWriter, 1)
+	adapter, qiye, qiyeUser := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIdle: {}}, func(session imapserver.Session) imapserver.Session {
+		return syntheticIdle{session, idling}
+	})
+	// Only an EXISTS update can wake the Aliyun watcher within the test window.
+	adapter.Heartbeat = time.Minute
+	_, netease163, user163 := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}})
+	_, netease126, user126 := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}})
+	for _, tc := range []struct {
+		provider, source, folder string
+		fixture                  mail.Account
+	}{
+		{mail.ProviderQiye, "", "INBOX", qiye},
+		{mail.Provider163, "polling", "中文", netease163},
+		{mail.Provider126, "polling", "INBOX", netease126},
+	} {
+		a, err := (config.AccountInput{
+			ID: tc.provider, Provider: tc.provider, EventSource: tc.source, Address: tc.provider + "@example.invalid",
+			User: tc.fixture.User, IMAP: tc.fixture.IMAP, AuthorizationCode: tc.fixture.Password, Access: tc.fixture.Access,
+			Notifications: &mail.NotificationPolicy{Enabled: true, Folders: []string{tc.folder}},
+		}).Account()
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = directory.Create(ctx, a, true)
+		g.Expect(err).NotTo(HaveOccurred())
+	}
+	inbound(t, qiyeUser, "INBOX", "prior", "Existing mail")
+	inbound(t, user163, "中文", "prior", "Existing mail")
+	inbound(t, user126, "INBOX", "prior", "Existing mail")
+
+	receiver := &receiver{initial: make([]byte, 32)}
+	hook := httptest.NewTLSServer(receiver)
+	defer hook.Close()
+	event := &events.Service{
+		Store: store, Directory: directory, IMAP: adapter, Idle: adapter, Strategy: "auto",
+		MaxWatchers: 3, PollInterval: 50 * time.Millisecond, Client: hook.Client(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	raw, err := json.Marshal(map[string]any{"name": events.Name, "delivery": map[string]string{
+		"mode": "webhook", "url": hook.URL, "secret": "whsec_" + base64.StdEncoding.EncodeToString(receiver.initial),
+	}})
+	g.Expect(err).NotTo(HaveOccurred())
+	_, problem := event.Request(ctx, mcpauth.Identity{Principal: principal, Grant: grant}, "events/subscribe", raw)
+	g.Expect(problem).To(BeNil())
+
+	done := make(chan struct{})
+	go func() { defer close(done); event.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	var writer *imapserver.UpdateWriter
+	g.Eventually(idling).WithTimeout(5 * time.Second).Should(Receive(&writer))
+
+	qiyeArrival := inbound(t, qiyeUser, "INBOX", "new", "New Aliyun mail")
+	g.Expect(writer.WriteNumMessages(2)).To(Succeed())
+	arrival163 := inbound(t, user163, "中文", "new", "New 163 mail")
+	arrival126 := inbound(t, user126, "INBOX", "new", "New 126 mail")
+	want := map[string]string{
+		mail.ProviderQiye: mail.Location{Account: mail.ProviderQiye, Folder: "INBOX", Epoch: qiyeArrival.UIDValidity, UID: uint32(qiyeArrival.UID)}.ID(),
+		mail.Provider163:  mail.Location{Account: mail.Provider163, Folder: "中文", Epoch: arrival163.UIDValidity, UID: uint32(arrival163.UID)}.ID(),
+		mail.Provider126:  mail.Location{Account: mail.Provider126, Folder: "INBOX", Epoch: arrival126.UIDValidity, UID: uint32(arrival126.UID)}.ID(),
+	}
+	g.Eventually(func(g Gomega) {
+		challenges, deliveries := receiver.snapshot()
+		g.Expect(challenges).To(Equal(1))
+		g.Expect(deliveries).To(HaveLen(len(want)))
+		got := make(map[string]string, len(deliveries))
+		for _, delivery := range deliveries {
+			var body struct {
+				Name string
+				Data struct {
+					AccountID string `json:"account_id"`
+					MessageID string `json:"message_id"`
+				}
+			}
+			g.Expect(json.Unmarshal(delivery.Body, &body)).To(Succeed())
+			g.Expect(body.Name).To(Equal(events.Name))
+			g.Expect(delivery.Sub).To(Equal(deliveries[0].Sub))
+			got[body.Data.AccountID] = body.Data.MessageID
+		}
+		g.Expect(got).To(Equal(want))
+	}).WithTimeout(8 * time.Second).Should(Succeed())
 }
 
 func mockOAuthSMTP(t *testing.T, mode, user, token string) (*smtpmail.Adapter, string, <-chan string) {

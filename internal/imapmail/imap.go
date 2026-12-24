@@ -123,12 +123,13 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 		session.close()
 		return connection{}, failed(setup, "greeting", err)
 	}
-	var qqCaps imap.CapSet
-	if account.Provider == mail.ProviderQQ {
-		qqCaps = client.Caps()
+	var passwordCaps imap.CapSet
+	switch account.Provider {
+	case mail.ProviderQQ, mail.ProviderQiye, mail.Provider163, mail.Provider126:
+		passwordCaps = client.Caps()
 	}
-	if qqCaps.Has(imap.CapID) {
-		// QQ Mail advertises RFC 2971 before login. Identify the client without sending account data in ID.
+	if passwordCaps.Has(imap.CapID) {
+		// Identify the client to providers that advertise RFC 2971 before password login.
 		if _, err := client.ID(&imap.IDData{Name: "Mail MCP"}).Wait(); err != nil && !commandRejected(err) {
 			session.close()
 			return connection{}, failed(setup, "identify_client", err)
@@ -143,7 +144,7 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 			return connection{}, mail.ErrOAuthRequired
 		}
 		err = client.Authenticate(&mailauth.SASL{User: account.User, Token: token.Value})
-	case qqCaps.Has("AUTH=PLAIN"):
+	case passwordCaps.Has("AUTH=PLAIN"):
 		authMethod = "AUTHENTICATE PLAIN"
 		err = client.Authenticate(sasl.NewPlainClient("", account.User, account.Password))
 	default:

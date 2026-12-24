@@ -22,6 +22,9 @@ var (
 
 const (
 	ProviderQQ      = "qq"
+	ProviderQiye    = "qiye"
+	Provider163     = "163"
+	Provider126     = "126"
 	ProviderGmail   = "gmail"
 	ProviderOutlook = "outlook"
 	ProviderGeneric = "generic"

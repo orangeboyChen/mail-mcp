@@ -120,6 +120,25 @@ func TestMailboxProviderConfiguration(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(a.IMAP).To(Equal("imap.qq.com:993"))
 	g.Expect(a.SMTP).To(Equal("smtp.qq.com:465"))
+	for _, tc := range []struct {
+		provider, host string
+	}{
+		{domain.ProviderQiye, "qiye.aliyun.com"},
+		{domain.Provider163, "163.com"},
+		{domain.Provider126, "126.com"},
+	} {
+		input := base
+		input.Provider, input.EventSource = tc.provider, "polling"
+		a, err := input.Account()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(a.Provider).To(Equal(tc.provider))
+		g.Expect(a.IMAP).To(Equal("imap." + tc.host + ":993"))
+		g.Expect(a.SMTP).To(Equal("smtp." + tc.host + ":465"))
+		g.Expect(a.SMTPTLS).To(Equal(domain.SMTPImplicitTLS))
+		g.Expect(a.User).To(Equal(input.Address))
+		g.Expect(a.Password).To(Equal(input.AuthorizationCode))
+		g.Expect(a.EventSource).To(Equal("polling"))
+	}
 	a, err = (AccountInput{ID: "live", Address: "live@example.invalid", Provider: "outlook",
 		Access: base.Access, OAuth: domain.OAuthClient{ID: "client"}}).Account()
 	g.Expect(err).NotTo(HaveOccurred())

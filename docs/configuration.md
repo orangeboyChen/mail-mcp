@@ -15,7 +15,7 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | `OAUTH_ALLOWED_EMAIL` | Exact verified administrator email. |
 | `MAIL_MCP_EVENT_SOURCE` | Default push strategy, either `auto`, `imap-idle`, or `eas`. Defaults to `auto`, which prefers IMAP IDLE and can switch to a configured ActiveSync endpoint. |
 | `MAIL_MCP_POLLING_FALLBACK` | Permit IMAP polling when push is unavailable. Defaults to `false`. |
-| `MAIL_MCP_POLL_INTERVAL` | Interval for the polling fallback. Defaults to `1m`. |
+| `MAIL_MCP_POLL_INTERVAL` | Interval for per-mailbox IMAP polling and the service-wide polling fallback. Defaults to `1m`. |
 | `MAIL_MCP_HEARTBEAT` | IMAP IDLE renewal interval and requested ActiveSync heartbeat. Defaults to `4m`. |
 | `MAIL_MCP_TIMEOUT` | Mail network timeout. Defaults to `15s`. Webhook attempts are capped at 10 seconds. |
 | `MAIL_MCP_CONNECTIONS` | Concurrent mail connections per operation adapter. Defaults to `8`. |
@@ -38,7 +38,10 @@ Use **Enable email events** in the console to control incoming-mail events acros
 Use **Add mailbox** in the console. The server generates the stable account ID. Set a display name and keep organize and send disabled for read-only use. Drafts, trash, and notification rules use the provider's exact IMAP folder names. The console syncs these names from IMAP.
 
 - Configure QQ Mail with its mail client authorization code. Gmail supports Google OAuth or an app password when permitted. Outlook.com and Live Mail use Microsoft OAuth.
+- For Aliyun Mail (`qiye`), enable third-party client access for the mailbox and use your third-party client security password. Use the full mailbox address. [Aliyun client setup](https://help.aliyun.com/document_detail/36576.html)
+- For NetEase 163 or 126 Mail, enable IMAP/SMTP and generate a mail client authorization code in the provider's settings. Use the full mailbox address. [NetEase help](https://help.mail.163.com/faq.do)
 - For custom IMAP accounts, enter trusted IMAP and SMTP endpoints. SMTP security supports implicit TLS or STARTTLS. Provider OAuth tokens are accepted only for the configured provider's supported mail endpoints.
 - Configure an event source per mailbox when it differs from the service default. EAS requires a verified HTTPS endpoint, separate credentials, and a supported version. The narrow push adapter uses FolderSync, Sync and Ping, and keeps routine mailbox access on IMAP.
+- Select **IMAP IDLE** for Aliyun Mail if you want to override the service default. The console selects **IMAP polling** (`event_source: polling`) for new NetEase mailboxes. This mailbox setting uses `MAIL_MCP_POLL_INTERVAL` independently of `MAIL_MCP_POLLING_FALLBACK`.
 
 The download ceiling is 8 MiB of raw MIME and 2 MiB for a decoded attachment. The webhook ceiling is 256 KiB for the signed request body. Mail is read directly from the provider.

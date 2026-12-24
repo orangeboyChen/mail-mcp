@@ -11,6 +11,9 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 | Provider | IMAP | SMTP | Mailbox credentials |
 | --- | --- | --- | --- |
 | QQ Mail and Foxmail | `imap.qq.com:993` | `smtp.qq.com:465`, implicit TLS | Mail client authorization code. Use the endpoints shown in the account settings for custom domains. |
+| Aliyun Mail | `imap.qiye.aliyun.com:993` | `smtp.qiye.aliyun.com:465`, implicit TLS | Third-party client security password. |
+| NetEase 163 Mail | `imap.163.com:993` | `smtp.163.com:465`, implicit TLS | Mail client authorization code. |
+| NetEase 126 Mail | `imap.126.com:993` | `smtp.126.com:465`, implicit TLS | Mail client authorization code. |
 | Gmail and Google Workspace | `imap.gmail.com:993` | `smtp.gmail.com:465`, implicit TLS | Google OAuth, or an app password where the account policy permits one. |
 | Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
 
@@ -52,9 +55,11 @@ Send and organize permissions are independent. With PostgreSQL enabled, a confir
 
 The service creates an IMAP UID baseline when the subscription becomes active. New subscriptions and refreshes that exceed the `MAIL_MCP_WATCHERS` limit return a `watcher_capacity` error. Subscriptions for the same account and folder share one watcher slot. IDLE EXISTS or EAS Ping wakes reconciliation. PostgreSQL coordinates account/folder watchers, advances checkpoints and queues deliveries in a transaction, and serializes claims across replicas. Signing keys are encrypted with an operator-supplied key. Callback requests require HTTPS, resolve and pin validated addresses, check certificates against the original hostname, and reject redirects.
 
+Aliyun Mail supports the IMAP IDLE path. The console selects IMAP polling when you add a NetEase 163 or 126 mailbox. Polling delivers the same `email.received` event after the next check, with a default check interval of one minute. [Notification settings](docs/configuration.md#mailbox-settings)
+
 Active subscriptions can catch up after disconnect using the same UIDVALIDITY. A UIDVALIDITY reset establishes a fresh baseline. This can leave a gap during a server reset, and mail that disappears before IMAP observes it cannot be recovered. The server returns `cursor: null` and offers no protocol replay. Transport delivery is at least once after an ambiguous callback outcome. Consumers deduplicate by `eventId`. The server retries transient failures with the same ID, a new timestamp, and a fresh signature. HTTP 410 removes the subscription and HTTP 413 terminates the delivery. A short rotation window includes both webhook signatures.
 
-The mock suite covers QQ Mail, Gmail, and Outlook.com together under one event subscription, including encrypted token refresh and Outlook SMTP over STARTTLS. Live Gmail and Outlook.com sign-in, push delivery and sending, QQ IDLE and ActiveSync reliability, and the live ChatGPT lifecycle remain pending authorized verification.
+The mock suite covers mixed-provider event subscriptions, Aliyun IDLE, NetEase polling, encrypted token refresh, and Outlook SMTP over STARTTLS. Authenticated Aliyun and NetEase behavior, live Gmail and Outlook.com sign-in, push delivery and sending, QQ IDLE and ActiveSync reliability, and the live ChatGPT lifecycle remain pending authorized verification.
 
 ## Local development
 

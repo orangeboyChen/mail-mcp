@@ -177,9 +177,9 @@ func (a AccountInput) Account() (domain.Account, error) {
 
 func applyProvider(a *AccountInput) error {
 	switch a.EventSource {
-	case "", "auto", "imap-idle", "eas":
+	case "", "auto", "imap-idle", "eas", "polling":
 	default:
-		return errors.New("event_source must be auto, imap-idle, or eas")
+		return errors.New("event_source must be auto, imap-idle, eas, or polling")
 	}
 	imap, smtp, tlsMode := "", "", domain.SMTPImplicitTLS
 	if a.Provider == "" {
@@ -188,6 +188,12 @@ func applyProvider(a *AccountInput) error {
 	switch a.Provider {
 	case domain.ProviderQQ:
 		imap, smtp = "imap.qq.com:993", "smtp.qq.com:465"
+	case domain.ProviderQiye:
+		imap, smtp = "imap.qiye.aliyun.com:993", "smtp.qiye.aliyun.com:465"
+	case domain.Provider163:
+		imap, smtp = "imap.163.com:993", "smtp.163.com:465"
+	case domain.Provider126:
+		imap, smtp = "imap.126.com:993", "smtp.126.com:465"
 	case domain.ProviderGmail:
 		imap, smtp = "imap.gmail.com:993", "smtp.gmail.com:465"
 	case domain.ProviderOutlook:
