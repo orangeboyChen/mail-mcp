@@ -203,6 +203,7 @@ type Attachment struct {
 }
 
 type Content struct {
+	MIMEIncomplete  bool         `json:"mime_incomplete,omitempty" jsonschema:"The MIME structure ended early. Only confirmed parts are included. Do not assume the message is complete."`
 	BodyDecodeError bool         `json:"body_decode_error,omitempty" jsonschema:"A body part failed to decode and was omitted"`
 	Message         Message      `json:"message"`
 	Text            string       `json:"text,omitempty"`

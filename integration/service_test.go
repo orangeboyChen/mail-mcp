@@ -1272,3 +1272,99 @@ func TestMetricsFailureAndBoundedIMAPReuse(t *testing.T) {
 	_, err = pool.Open(cancelled, first, "INBOX")
 	g.Expect(err).To(MatchError(context.Canceled))
 }
+
+type limitedFetch struct {
+	imapserver.Session
+	limit int64
+}
+
+func (s limitedFetch) Fetch(w *imapserver.FetchWriter, set imap.NumSet, opts *imap.FetchOptions) error {
+	if s.limit == 0 {
+		opts.RFC822Size = false
+	} else if len(opts.BodySection) != 0 {
+		opts.BodySection[0].Partial.Size = s.limit
+	}
+	return s.Session.Fetch(w, set, opts)
+}
+
+func TestIncompleteMIMEOverMCP(t *testing.T) {
+	const prefix = "Subject: Synthetic\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" +
+		"Content-Type: text/plain\r\n\r\nReadable\r\n--b\r\n" +
+		"Content-Disposition: attachment; filename=safe.bin\r\n\r\nabc\r\n--b\r\n"
+	const tail = "Content-Disposition: attachment; filename=tail.bin\r\n\r\nunfinished"
+	const nested = "Content-Type: multipart/related; boundary=c\r\n\r\n--c\r\n"
+	const end = "\r\n--b--"
+	const emptyTail = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" +
+		"Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+c2FmZTwvcD4=\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\n"
+	store := db(t)
+	for _, tc := range []struct {
+		name, raw string
+		limit     int64
+		failure   string
+	}{
+		{"empty text tail", emptyTail, 1 << 20, ""},
+		{"missing close", prefix + tail, 1 << 20, ""},
+		{"nested missing close", prefix + nested + tail + end, 1 << 20, ""},
+		{"short literal", prefix + tail + end, int64(len(prefix + tail)), "fetch: size mismatch"},
+		{"unknown size", prefix + tail, 0, "fetch: size unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}}, func(session imapserver.Session) imapserver.Session {
+				return limitedFetch{session, tc.limit}
+			})
+			row, err := u.Append("INBOX", literal{bytes.NewReader([]byte(tc.raw))}, &imap.AppendOptions{Time: time.Now()})
+			g.Expect(err).NotTo(HaveOccurred())
+			loc := mail.Location{Account: account.ID, Folder: "INBOX", Epoch: row.UIDValidity, UID: uint32(row.UID)}
+			svc := &app.Service{Accounts: []mail.Account{account}, Mailbox: a, Store: store}
+			gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), nil, store.Active, slog.New(slog.NewTextHandler(io.Discard, nil))))
+			for _, name := range []string{"read_message", "list_attachments", "download_attachment"} {
+				args := map[string]any{"message_id": loc.ID()}
+				if name == "download_attachment" {
+					args["part"] = 1
+				}
+				resp := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
+					"name": name, "arguments": args,
+					"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}},
+				}, true)
+				result := string(resp["result"])
+				g.Expect(result).NotTo(ContainSubstring("tail.bin"), name)
+				g.Expect(result).NotTo(ContainSubstring("unfinished"), name)
+				if tc.failure != "" {
+					g.Expect(result).To(ContainSubstring(tc.failure), name)
+					g.Expect(result).NotTo(ContainSubstring("Readable"))
+					g.Expect(result).NotTo(ContainSubstring("safe.bin"))
+					continue
+				}
+				if tc.raw == emptyTail {
+					if name == "download_attachment" {
+						g.Expect(result).To(ContainSubstring("invalid MIME part (walk: unexpected end)"))
+						continue
+					}
+					var reply struct {
+						Data mail.Content `json:"structuredContent"`
+					}
+					g.Expect(json.Unmarshal(resp["result"], &reply)).To(Succeed())
+					g.Expect(reply.Data.MIMEIncomplete).To(BeTrue(), name)
+					g.Expect(reply.Data.Attachments).To(Equal([]mail.Attachment{}), name)
+					g.Expect(reply.Data.Text).To(BeEmpty())
+					if name == "read_message" {
+						g.Expect(reply.Data.HTML).To(Equal("<p>safe</p>"))
+					} else {
+						g.Expect(reply.Data.HTML).To(BeEmpty())
+					}
+					continue
+				}
+				g.Expect(result).To(ContainSubstring(`"mime_incomplete":true`), name)
+				g.Expect(result).To(ContainSubstring("safe.bin"), name)
+				if name == "read_message" {
+					g.Expect(result).To(ContainSubstring("Readable"))
+				}
+				if name == "download_attachment" {
+					g.Expect(result).To(ContainSubstring("YWJj"))
+				}
+			}
+		})
+	}
+}

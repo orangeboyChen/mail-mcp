@@ -161,7 +161,7 @@ func TestMultipartStructureErrors(t *testing.T) {
 	}
 	for _, tc := range []struct{ raw, category string }{
 		{prefix + "private malformed header\r\n\r\nprivate\r\n--b--", "malformed header"},
-		{prefix + "Content-Type: text/html\r\n\r\nprivate", "unexpected end"},
+		{start + "Content-Type: text/html\r\n\r\nprivate", "unexpected end"},
 		{prefix + "Content-Type: multipart/related\r\n\r\nprivate\r\n--b--", "boundary"},
 		{deep.String(), "nesting limit"},
 	} {
@@ -171,4 +171,66 @@ func TestMultipartStructureErrors(t *testing.T) {
 			g.Expect(out).To(Equal(Content{}))
 		}
 	}
+}
+
+func TestConfirmedMIMEParts(t *testing.T) {
+	g := NewWithT(t)
+	const start = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+	const plain = "Content-Type: text/plain\r\n\r\nsafe"
+	const next = "\r\n--b\r\n"
+	const file = "Content-Disposition: attachment; filename=f.bin\r\n\r\nabc"
+	const end = "\r\n--b--"
+	const prefix = start + plain + next + file + next
+	const tail = "Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj"
+	for _, raw := range []string{prefix + tail + end, prefix + tail + end + "\r\n", strings.ReplaceAll(prefix+tail+end+"\r\n", "\r\n", "\n")} {
+		out, err := ParseContent([]byte(raw), Message{}, 0, 4)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.MIMEIncomplete).To(BeFalse())
+		g.Expect(out.Text).To(Equal("safe"))
+		g.Expect(out.HTML).To(Equal("abc"))
+		g.Expect(out.Attachments).To(HaveLen(1))
+	}
+	for _, suffix := range []string{"", "\r\n--b", "\r\n--b-"} {
+		raw := []byte(prefix + tail + suffix)
+		out, err := ParseContent(raw, Message{}, 0, 4)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.MIMEIncomplete).To(BeTrue())
+		g.Expect(out.Text).To(Equal("safe"))
+		g.Expect(out.HTML).To(BeEmpty())
+		g.Expect(out.Attachments).To(HaveLen(1))
+		_, err = ParseContent(raw, Message{}, 0, 3)
+		g.Expect(err).To(MatchError(ErrTooLarge))
+		_, err = ParseContent(raw, Message{}, 1, 2)
+		g.Expect(err).To(MatchError(ErrTooLarge))
+	}
+	unconfirmed := []byte(start + plain + next + file + "\r\n--b-")
+	list, err := ParseContent(unconfirmed, Message{}, AttachmentsOnly, 4)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(list.MIMEIncomplete).To(BeTrue())
+	g.Expect(list.Attachments).To(Equal([]Attachment{}))
+	for _, wanted := range []int{1, 2} {
+		out, err := ParseContent(unconfirmed, Message{}, wanted, 4)
+		g.Expect(err).To(MatchError("invalid MIME part (walk: unexpected end)"))
+		g.Expect(out).To(Equal(Content{}))
+	}
+	// A first opening delimiter, a boundary lookalike or an empty nested
+	// container cannot establish a complete leaf.
+	for _, raw := range []string{start + plain, start + plain + "\r\n--bogus\r\n", start + "Content-Type: multipart/mixed; boundary=c\r\n\r\n--c--\r\n\r\n"} {
+		out, err := ParseContent([]byte(raw), Message{}, AttachmentsOnly, 4)
+		g.Expect(err).To(MatchError("invalid MIME part (walk: unexpected end)"))
+		g.Expect(out).To(Equal(Content{}))
+	}
+	// An outer EOF can also interrupt the nested reader before it
+	// accepts the final delimiter. Only the previous sibling is safe.
+	const inner = "Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n"
+	out, err := ParseContent([]byte(prefix+inner+tail+"\r\n--c--"), Message{}, 0, 4)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out.MIMEIncomplete).To(BeTrue())
+	g.Expect(out.HTML).To(BeEmpty())
+	g.Expect(out.Text).To(Equal("safe"))
+	const nested = start + "Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n" + plain + "\r\n--c--\r\n\r\n"
+	out, err = ParseContent([]byte(nested), Message{}, 0, 4)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out.MIMEIncomplete).To(BeTrue())
+	g.Expect(out.Text).To(Equal("safe"))
 }

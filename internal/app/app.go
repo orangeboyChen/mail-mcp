@@ -192,6 +192,9 @@ func (s *Service) plan(ctx context.Context, m Mutation) (plan, error) {
 			return out, err
 		}
 		if m.Action == "forward" {
+			if msg.MIMEIncomplete {
+				return out, errors.New("cannot forward an incomplete MIME message")
+			}
 			if out.data.Subject == "" {
 				out.data.Subject = prefix("Fwd: ", SafeSubject(msg.Message.Subject))
 			}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"mime"
 	"net"
 	stdmail "net/mail"
@@ -411,7 +412,16 @@ func (a *Adapter) Read(ctx context.Context, account mail.Account, loc mail.Locat
 		if rows[0].RFC822Size > a.MaxMessage || int64(len(raw)) > a.MaxMessage {
 			return mail.ErrTooLarge
 		}
+		// BODY.PEEK[] starts at offset zero and requests more than the
+		// allowed message size. A shorter literal is not a complete message.
+		if size := rows[0].RFC822Size; size > 0 && size != int64(len(raw)) {
+			return fmt.Errorf("%w (fetch: size mismatch, received %d, expected %d)", mail.ErrUnavailable, len(raw), size)
+		}
 		out, err = mail.ParseContent(raw, metadata(account.ID, loc.Folder, loc.Epoch, rows[0]), part, a.MaxPart)
+		if out.MIMEIncomplete && rows[0].RFC822Size == 0 {
+			out = mail.Content{}
+			return fmt.Errorf("%w (fetch: size unavailable, received %d)", mail.ErrUnavailable, len(raw))
+		}
 		return err
 	})
 	return
