@@ -43,7 +43,7 @@ type Server struct {
 
 func New(origin string, store *postgres.Store, directory *postgres.Directory, imap mailboxCheck, oauth *mailauth.Manager, vault *postgres.ProviderVault) (*Server, error) {
 	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") || (u.Path != "" && u.Path != "/") ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !strings.EqualFold(u.Hostname(), "localhost"))) {
 		return nil, errors.New("the console origin must be HTTPS or HTTP localhost")
 	}
@@ -51,6 +51,9 @@ func New(origin string, store *postgres.Store, directory *postgres.Directory, im
 		return nil, errors.New("mailbox administration requires configured PostgreSQL and encryption")
 	}
 	host := strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		host = strings.TrimSuffix(host, ":"+u.Port())
+	}
 	origin = u.Scheme + "://" + host
 	engine, err := webauthn.New(&webauthn.Config{
 		RPID: strings.ToLower(u.Hostname()), RPDisplayName: "Mail MCP", RPOrigins: []string{origin},

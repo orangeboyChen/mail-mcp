@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"github.com/orangeboyChen/mail-mcp/internal/admin"
 	"github.com/orangeboyChen/mail-mcp/internal/config"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
@@ -22,6 +24,7 @@ import (
 func configure(t *testing.T) {
 	t.Helper()
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 }
 
@@ -210,4 +213,76 @@ func TestStartupRejectsInvalidPersistedCallbackNetworks(t *testing.T) {
 	g.Expect(store.DB.WithContext(t.Context()).Table("mail_mcp_settings").Where(postgres.Eq("id", 1)).
 		Select("CallbackCIDRs").Updates(settings.Settings).Error).To(Succeed())
 	g.Expect(run(t.Context(), false, "", false, address(t), address(t))).To(MatchError(ContainSubstring("trusted callback CIDRs")))
+}
+
+func TestHTTPSConsoleOriginFromEnvironment(t *testing.T) {
+	g := NewWithT(t)
+	configure(t)
+	dsn := testdb.New(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", dsn)
+	addr, consoleAddr := address(t), address(t)
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "http://mail-admin.example.invalid")
+	g.Expect(run(t.Context(), false, "", false, addr, consoleAddr)).To(MatchError(ContainSubstring("MAIL_MCP_ADMIN_ORIGIN")))
+
+	const host = "mail-admin.example.invalid"
+	const origin = "https://" + host
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", origin+":443")
+	cfg, err := config.Load()
+	g.Expect(err).NotTo(HaveOccurred())
+	store, err := postgres.Open(t.Context(), dsn, 4, cfg.EventKey)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer store.Close()
+	token, err := admin.SetupToken(t.Context(), store)
+	g.Expect(err).NotTo(HaveOccurred())
+	body, err := json.Marshal(map[string]string{"setup_token": token})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, false, "", false, addr, consoleAddr) }()
+	client := &http.Client{Timeout: time.Second}
+	path := "/admin/api/passkeys/register/begin"
+	g.Eventually(func() int {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+consoleAddr+"/admin/api/session", nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}).WithTimeout(5 * time.Second).Should(Equal(200))
+
+	begin := func(requestHost, requestOrigin string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+consoleAddr+path, bytes.NewReader(body))
+		g.Expect(err).NotTo(HaveOccurred())
+		req.Host = requestHost
+		req.Header.Set("Origin", requestOrigin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Host", host)
+		resp, err := client.Do(req)
+		g.Expect(err).NotTo(HaveOccurred())
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	g.Expect(begin("internal-proxy.example.invalid", origin).StatusCode).To(Equal(403))
+	g.Expect(begin(host, "https://other.example.invalid").StatusCode).To(Equal(403))
+	resp := begin(host, origin)
+	g.Expect(resp.StatusCode).To(Equal(200))
+	var challenge struct {
+		PublicKey struct {
+			RP struct{ ID string }
+		}
+	}
+	g.Expect(json.NewDecoder(resp.Body).Decode(&challenge)).To(Succeed())
+	g.Expect(challenge.PublicKey.RP.ID).To(Equal(host))
+	cookies := resp.Cookies()
+	g.Expect(cookies).To(HaveLen(1))
+	g.Expect(cookies[0].Secure).To(BeTrue())
+	g.Expect(cookies[0].HttpOnly).To(BeTrue())
+
+	cancel()
+	g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 }

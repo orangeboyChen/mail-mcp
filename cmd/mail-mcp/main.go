@@ -34,7 +34,7 @@ func main() {
 	stdio := flag.Bool("stdio", false, "Serve MCP tools over standard input and output")
 	authorize := flag.String("authorize", "", "Authorize a configured Gmail or Outlook.com mailbox")
 	container := flag.Bool("container", false, "Bind the MCP listener to the container interface on port 8081")
-	containerAdmin := flag.Bool("container-admin", false, "Bind the localhost-origin console to the container interface on port 8082")
+	containerAdmin := flag.Bool("container-admin", false, "Bind the console to the container interface on port 8082")
 	setup := flag.Bool("admin-setup", false, "Issue a one-time token for the first administrator Passkey")
 	probe := flag.String("probe", "", "Check the loopback liveness or readiness endpoint")
 	flag.Parse()
@@ -186,13 +186,17 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, mcpAddre
 			_, _ = data.WriteTo(w)
 		})))
 	}
-	_, consolePort, err := net.SplitHostPort(consoleAddress)
-	if err != nil {
-		return err
+	consoleOrigin := cfg.AdminOrigin
+	if consoleOrigin == "" {
+		_, consolePort, err := net.SplitHostPort(consoleAddress)
+		if err != nil {
+			return err
+		}
+		consoleOrigin = "http://localhost:" + consolePort
 	}
-	console, err := admin.New("http://localhost:"+consolePort, store, directory, imap, mailOAuth, vault)
+	console, err := admin.New(consoleOrigin, store, directory, imap, mailOAuth, vault)
 	if err != nil {
-		return err
+		return fmt.Errorf("configure console (MAIL_MCP_ADMIN_ORIGIN): %w", err)
 	}
 	servers := []*http.Server{httpServer(mcpAddress, mux), httpServer(consoleAddress, console.Handler())}
 	runCtx, stop := context.WithCancel(ctx)

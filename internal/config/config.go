@@ -21,6 +21,7 @@ import (
 
 type Config struct {
 	DatabaseURL           string
+	AdminOrigin           string
 	EventKey, ProviderKey []byte
 }
 
@@ -56,6 +57,7 @@ var accountID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 func Load() (Config, error) {
 	var c Config
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
+	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
 	if c.DatabaseURL == "" {
 		return c, errors.New("MAIL_MCP_DATABASE_URL is required")
 	}

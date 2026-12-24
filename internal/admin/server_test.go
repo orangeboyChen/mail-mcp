@@ -325,7 +325,7 @@ func TestAdminSettingsAndFlowLimits(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
 	s, store, check := adminFixture(t)
-	for _, bad := range []string{"http://admin.example.invalid", "https://mail@example.invalid", "https://admin.example.invalid/subpath", "https://admin.example.invalid?x=y"} {
+	for _, bad := range []string{"http://admin.example.invalid", "https://mail@example.invalid", "https://admin.example.invalid/subpath", "https://admin.example.invalid?x=y", "https://admin.example.invalid?", "https://admin.example.invalid#"} {
 		_, err := New(bad, store, s.directory, check, s.oauth, s.vault)
 		g.Expect(err).To(HaveOccurred())
 	}
@@ -334,6 +334,10 @@ func TestAdminSettingsAndFlowLimits(t *testing.T) {
 	local, err := New("http://localhost:8082", store, s.directory, check, s.oauth, s.vault)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(local.cookieName("session")).To(Equal("mail-mcp-local-session"))
+	nonstandard, err := New("https://admin.example.invalid:8443", store, s.directory, check, s.oauth, s.vault)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(nonstandard.origin).To(Equal("https://admin.example.invalid:8443"))
+	g.Expect(nonstandard.engine.Config.RPID).To(Equal("admin.example.invalid"))
 	var flows []postgres.AdminFlow
 	for i := range 128 {
 		flows = append(flows, postgres.AdminFlow{TokenHash: []byte{byte(i)}, Kind: "login", Data: json.RawMessage("{}"), Expires: time.Now().Add(time.Minute)})
