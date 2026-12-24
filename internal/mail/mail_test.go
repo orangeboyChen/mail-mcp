@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,68 @@ func TestTransferEncodingBoundaries(t *testing.T) {
 		g.Expect(out.Text).To(BeEmpty())
 	}
 	_, err := ParseContent([]byte(header+"x-unknown\r\n\r\nopaque"), Message{}, 0, 20)
-	g.Expect(err).To(MatchError("invalid MIME message"))
+	g.Expect(err).To(MatchError("invalid MIME message (decode: unsupported transfer encoding)"))
+}
+
+func TestUnknownTransferEncoding(t *testing.T) {
+	g := NewWithT(t)
+	const mixed = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+	const next = "\r\n--b\r\n"
+	const end = "\r\n--b--"
+	const opaque = "Content-Transfer-Encoding: x-private\r\n\r\nopaque"
+	const html = "Content-Type: text/html\r\n\r\nsafe"
+	const attachment = "Content-Disposition: attachment; filename=data.bin\r\n"
+	const unsupported = "invalid MIME part (decode: unsupported transfer encoding)"
+	for _, charset := range []string{"utf-8", "x-private-charset"} {
+		body := "Content-Type: text/plain; charset=" + charset + "\r\n" + opaque
+		raw := []byte(mixed + body + next + attachment + opaque + next + attachment + "\r\nabc" + end)
+		out, err := ParseContent(raw, Message{}, 0, 10)
+		g.Expect(err).To(MatchError(unsupported))
+		g.Expect(out.Text).To(BeEmpty())
+		out, err = ParseContent(raw, Message{}, AttachmentsOnly, 10)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.Attachments).To(HaveLen(2))
+		g.Expect(out.Attachments[0].Size).To(Equal(-1))
+		g.Expect(out.Attachments[1].Part).To(Equal(2))
+		g.Expect(out.Attachments[1].Size).To(Equal(3))
+		out, err = ParseContent(raw, Message{}, 1, 10)
+		g.Expect(err).To(MatchError(unsupported))
+		g.Expect(out.Data).To(BeEmpty())
+		out, err = ParseContent(raw, Message{}, 2, 3)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.Data).To(Equal([]byte("abc")))
+		_, err = ParseContent(raw, Message{}, 2, 2)
+		g.Expect(err).To(MatchError(ErrTooLarge))
+		nested := []byte(mixed + "Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n" + body + "\r\n--c\r\n" + html + "\r\n--c--" + end)
+		out, err = ParseContent(nested, Message{}, 0, 4)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.BodyDecodeError).To(BeTrue())
+		g.Expect(out.HTML).To(Equal("safe"))
+		g.Expect(out.Text).To(BeEmpty())
+		_, err = ParseContent(nested, Message{}, 0, 3)
+		g.Expect(err).To(MatchError(ErrTooLarge))
+	}
+}
+
+func TestMultipartStructureErrors(t *testing.T) {
+	g := NewWithT(t)
+	const start = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+	const prefix = start + "Content-Type: text/plain\r\n\r\nsafe\r\n--b\r\nContent-Disposition: attachment\r\n\r\ndata\r\n--b\r\n"
+	var deep strings.Builder
+	for i := range 66 {
+		boundary := "b" + strconv.Itoa(i)
+		deep.WriteString("Content-Type: multipart/mixed; boundary=" + boundary + "\r\n\r\n--" + boundary + "\r\n")
+	}
+	for _, tc := range []struct{ raw, category string }{
+		{prefix + "private malformed header\r\n\r\nprivate\r\n--b--", "malformed header"},
+		{prefix + "Content-Type: text/html\r\n\r\nprivate", "unexpected end"},
+		{prefix + "Content-Type: multipart/related\r\n\r\nprivate\r\n--b--", "boundary"},
+		{deep.String(), "nesting limit"},
+	} {
+		for _, wanted := range []int{0, AttachmentsOnly, 1} {
+			out, err := ParseContent([]byte(tc.raw), Message{}, wanted, 10)
+			g.Expect(err).To(MatchError("invalid MIME part (walk: " + tc.category + ")"))
+			g.Expect(out).To(Equal(Content{}))
+		}
+	}
 }
