@@ -629,6 +629,22 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	expect("download_attachment", map[string]any{"message_id": id, "part": 1}, "YWJj")
 	expect("download_attachment", map[string]any{"message_id": id, "part": 0}, "must be positive")
 	expect("download_attachment", map[string]any{"message_id": id, "part": 99}, "does not exist")
+	appendMessage := func(parts string) map[string]string {
+		raw := "Subject: Synthetic\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" + parts + "\r\n--b--\r\n"
+		row, err := u.Append("INBOX", literal{bytes.NewReader([]byte(raw))}, &imap.AppendOptions{Time: time.Now()})
+		g.Expect(err).NotTo(HaveOccurred())
+		loc := mail.Location{Account: "qq", Folder: "INBOX", Epoch: row.UIDValidity, UID: uint32(row.UID)}
+		return map[string]string{"message_id": loc.ID()}
+	}
+	const badText = "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjYQ"
+	const attachment = "\r\n--b\r\nContent-Disposition: attachment; filename=sample.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+	unreadable := appendMessage(badText + attachment + "YWJj")
+	expect("read_message", unreadable, "invalid MIME transfer encoding")
+	expect("list_attachments", unreadable, "sample.bin")
+	partial := appendMessage(badText + "\r\n--b\r\nContent-Type: text/html\r\n\r\nReadable" + attachment + "@!")
+	expect("read_message", partial, "Readable")
+	expect("list_attachments", partial, "sample.bin")
+	expect("download_attachment", map[string]any{"message_id": partial["message_id"], "part": 1}, "invalid MIME transfer encoding")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "read", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "flagged", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "unsupported", "enabled": true}, "use read or flagged")

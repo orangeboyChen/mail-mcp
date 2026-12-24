@@ -199,15 +199,16 @@ type Attachment struct {
 	Part int    `json:"part"`
 	Name string `json:"name"`
 	Type string `json:"type"`
-	Size int    `json:"size"`
+	Size int    `json:"size" jsonschema:"Decoded bytes or -1 if decoding failed"`
 }
 
 type Content struct {
-	Message     Message      `json:"message"`
-	Text        string       `json:"text,omitempty"`
-	HTML        string       `json:"html,omitempty"`
-	Attachments []Attachment `json:"attachments"`
-	Data        []byte       `json:"-"`
+	BodyDecodeError bool         `json:"body_decode_error,omitempty" jsonschema:"A body part failed to decode and was omitted"`
+	Message         Message      `json:"message"`
+	Text            string       `json:"text,omitempty"`
+	HTML            string       `json:"html,omitempty"`
+	Attachments     []Attachment `json:"attachments"`
+	Data            []byte       `json:"-"`
 }
 
 type Compose struct {

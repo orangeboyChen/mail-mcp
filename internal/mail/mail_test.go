@@ -59,3 +59,52 @@ func TestComposeUsesSafeHeaders(t *testing.T) {
 		g.Expect(err).To(HaveOccurred())
 	}
 }
+
+func TestMIMEPartIsolation(t *testing.T) {
+	g := NewWithT(t)
+	const mixed = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+	const next = "\r\n--b\r\n"
+	const end = "\r\n--b--\r\n"
+	const broken = "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjYQ"
+	const html = "Content-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>read=20=\r\nme</p>"
+	const file = "Content-Disposition: attachment; filename=f.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+	raw := []byte(mixed + broken + next + file + "@!" + next + html + next + file + "Y W\tJj" + end)
+	out, err := ParseContent(raw, Message{}, 0, 14)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out.BodyDecodeError).To(BeTrue())
+	g.Expect(out.Text).To(BeEmpty())
+	g.Expect(out.HTML).To(Equal("<p>read me</p>"))
+	g.Expect(out.Attachments).To(HaveLen(2))
+	g.Expect(out.Attachments[0].Size).To(Equal(-1))
+	g.Expect(out.Attachments[1].Size).To(Equal(3))
+	_, err = ParseContent(raw, Message{}, 0, 13)
+	g.Expect(err).To(MatchError(ErrTooLarge))
+	out, err = ParseContent(raw, Message{}, 1, 14)
+	g.Expect(err).To(MatchError("invalid MIME transfer encoding"))
+	g.Expect(out.Data).To(BeEmpty())
+	out, err = ParseContent(raw, Message{}, 2, 3)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out.Data).To(Equal([]byte("abc")))
+	_, err = ParseContent(raw, Message{}, 2, 2)
+	g.Expect(err).To(MatchError(ErrTooLarge))
+	_, err = ParseContent([]byte(broken), Message{}, 0, 14)
+	g.Expect(err).To(MatchError("invalid MIME transfer encoding"))
+}
+
+func TestTransferEncodingBoundaries(t *testing.T) {
+	g := NewWithT(t)
+	const header = "Content-Type: text/plain\r\nContent-Transfer-Encoding: "
+	for _, payload := range []string{"BaSe64\r\n\r\nYWJjZA==", "base64\r\n\r\nY W\r\n\tJjZA==", "quoted-printable\r\n\r\nab=63d"} {
+		out, err := ParseContent([]byte(header+payload), Message{}, 0, 4)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out.Text).To(Equal("abcd"))
+		g.Expect(out.BodyDecodeError).To(BeFalse())
+	}
+	for _, payload := range []string{"base64\r\n\r\nYWJjZ", "base64\r\n\r\nYWJjZA=", "quoted-printable\r\n\r\na=\rb"} {
+		out, err := ParseContent([]byte(header+payload), Message{}, 0, 4)
+		g.Expect(err).To(MatchError("invalid MIME transfer encoding"))
+		g.Expect(out.Text).To(BeEmpty())
+	}
+	_, err := ParseContent([]byte(header+"x-unknown\r\n\r\nopaque"), Message{}, 0, 20)
+	g.Expect(err).To(MatchError("invalid MIME message"))
+}

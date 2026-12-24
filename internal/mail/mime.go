@@ -33,6 +33,11 @@ func DecodeText(s string) string {
 	return strings.ToValidUTF8(s, "�")
 }
 
+// AttachmentsOnly skips body decoding when the caller only needs metadata.
+const AttachmentsOnly = -1
+
+var errTransferEncoding = errors.New("invalid MIME transfer encoding")
+
 func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content, error) {
 	out := Content{Message: meta, Attachments: []Attachment{}}
 	reader, err := mimemail.CreateReader(bytes.NewReader(raw))
@@ -57,6 +62,11 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 			typ, _, _ := header.ContentType()
 			if wanted == 0 && ((typ == "text/plain" && out.Text == "") || (typ == "text/html" && out.HTML == "")) {
 				b, err := readPart(p.Body, maxPart)
+				if errors.Is(err, errTransferEncoding) {
+					// Discard the entire failed part, including any decoded prefix.
+					out.BodyDecodeError = true
+					continue
+				}
 				if err != nil {
 					return out, err
 				}
@@ -76,14 +86,21 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 				out.Attachments = []Attachment{{part, DecodeText(name), typ, len(out.Data)}}
 				return out, err
 			}
+			if wanted > 0 {
+				continue
+			}
 			n, err := io.Copy(io.Discard, p.Body)
 			if err != nil {
-				return out, errors.New("invalid attachment encoding")
+				// Keep numbering stable without reporting a partial byte count.
+				n = -1
 			}
 			out.Attachments = append(out.Attachments, Attachment{part, DecodeText(name), typ, int(n)})
 		}
 	}
-	if wanted != 0 {
+	if out.BodyDecodeError && out.Text == "" && out.HTML == "" {
+		return out, errTransferEncoding
+	}
+	if wanted != 0 && wanted != AttachmentsOnly {
 		return out, errors.New("attachment part does not exist")
 	}
 	return out, nil
@@ -95,7 +112,7 @@ func readPart(r io.Reader, max int64) ([]byte, error) {
 		return nil, ErrTooLarge
 	}
 	if err != nil {
-		return nil, errors.New("invalid MIME transfer encoding")
+		return nil, errTransferEncoding
 	}
 	return b, nil
 }
