@@ -74,6 +74,9 @@ func TestMutationPreflightRejectsUnsafeRequests(t *testing.T) {
 	adapter.EXPECT().Read(ctx, a, loc, 0).Return(mail.Content{}, mail.ErrStale)
 	_, err = s.Preview(ctx, Mutation{Action: "reply", Account: "qq", Message: loc.ID()}, "id")
 	g.Expect(err).To(MatchError(mail.ErrStale))
+	adapter.EXPECT().Read(ctx, a, loc, 0).Return(mail.Content{MIMEIncomplete: true}, nil)
+	_, err = s.plan(ctx, Mutation{Action: "forward", Account: "qq", Message: loc.ID()})
+	g.Expect(err).To(MatchError("cannot forward an incomplete MIME message"))
 	adapter.EXPECT().Read(ctx, a, loc, 0).Return(mail.Content{Message: mail.Message{
 		Subject: "Re: subject", ReplyTo: []string{"reply@example.invalid"}, From: []string{"ignored@example.invalid"},
 	}}, nil)

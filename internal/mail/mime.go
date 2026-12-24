@@ -41,6 +41,7 @@ const maxMIMEDepth = 64
 var (
 	errTransferEncoding = errors.New("invalid MIME transfer encoding")
 	errUnknownEncoding  = errors.New("invalid MIME part (decode: unsupported transfer encoding)")
+	errUnexpectedEnd    = errors.New("invalid MIME part (walk: unexpected end)")
 	errNesting          = errors.New("invalid MIME part (walk: nesting limit)")
 )
 
@@ -59,16 +60,9 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 	}
 	part := 0
 	var bodyErr error
-	// Unlike mail.Reader.NextPart, Walk preserves the entity on unknown
-	// encodings. Its header is usable for numbering, but its body is raw.
-	err = root.Walk(func(path []int, p *message.Entity, decodeErr error) error {
-		if len(path) > maxMIMEDepth {
-			return errNesting
-		}
+	var confirmed Content
+	visit := func(p *message.Entity, decodeErr error) error {
 		typ, _, _ := p.Header.ContentType()
-		if strings.HasPrefix(typ, "multipart/") {
-			return nil
-		}
 		unknown := message.IsUnknownEncoding(decodeErr) || unsupportedEncoding(&p.Header)
 		disp, _, _ := p.Header.ContentDisposition()
 		// Match go-message/mail's inline and attachment classification.
@@ -126,9 +120,24 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 		}
 		out.Attachments = append(out.Attachments, attachment)
 		return nil
-	})
+	}
+	// Strings and Data are immutable here and Attachments is append-only.
+	err = walkMIME(root, err, 0, visit, func() { confirmed = out })
 	if err != nil {
-		return Content{}, safePartError(err)
+		err = safePartError(err)
+		if err != errUnexpectedEnd {
+			return Content{}, err
+		}
+		// Never expose the last unconfirmed leaf, even if it decoded cleanly.
+		if wanted == 0 {
+			if confirmed.Text == "" && confirmed.HTML == "" {
+				return Content{}, err
+			}
+		} else if len(confirmed.Attachments) == 0 {
+			return Content{}, err
+		}
+		confirmed.MIMEIncomplete = true
+		return confirmed, nil
 	}
 	if bodyErr != nil && out.Text == "" && out.HTML == "" {
 		return out, bodyErr
@@ -139,8 +148,37 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 	return out, nil
 }
 
+// Entity.Walk does not expose when a nested multipart closes. Checkpoint
+// only after NextPart accepts a delimiter, never just because a decoder
+// stopped. No attempt is made to guess boundaries or resume on a parse error.
+func walkMIME(p *message.Entity, decodeErr error, depth int, visit func(*message.Entity, error) error, confirm func()) error {
+	if depth > maxMIMEDepth {
+		return errNesting
+	}
+	reader := p.MultipartReader()
+	if reader == nil {
+		return visit(p, decodeErr)
+	}
+	defer reader.Close()
+	for {
+		child, err := reader.NextPart()
+		if err == io.EOF {
+			confirm()
+			return nil
+		}
+		// The low-level reader preserves entities with decoder errors.
+		if err != nil && (child == nil || (!message.IsUnknownEncoding(err) && !message.IsUnknownCharset(err))) {
+			return err
+		}
+		confirm()
+		if err := walkMIME(child, err, depth+1, visit, confirm); err != nil {
+			return err
+		}
+	}
+}
+
 // message.New can replace an unknown encoding error with a charset error.
-// Check the decoder's supported set even when Walk reports only the latter.
+// Check the decoder's supported set even when the reader reports only the latter.
 func unsupportedEncoding(h *message.Header) bool {
 	switch strings.ToLower(h.Get("Content-Transfer-Encoding")) {
 	case "", "7bit", "8bit", "binary", "base64", "quoted-printable":
@@ -160,8 +198,8 @@ func safePartError(err error) error {
 	switch {
 	case strings.HasPrefix(err.Error(), "message: malformed MIME header"):
 		return errors.New("invalid MIME part (walk: malformed header)")
-	case err.Error() == "multipart: NextPart: EOF":
-		return errors.New("invalid MIME part (walk: unexpected end)")
+	case err.Error() == "multipart: NextPart: EOF", err.Error() == "multipart: NextPart: unexpected EOF":
+		return errUnexpectedEnd
 	case strings.HasPrefix(err.Error(), "multipart:"):
 		return errors.New("invalid MIME part (walk: boundary)")
 	default:
