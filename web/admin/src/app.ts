@@ -1,4 +1,4 @@
-type Provider = "qq" | "gmail" | "outlook" | "generic";
+type Provider = keyof typeof labels;
 type Permissions = { organize?: boolean; send?: boolean };
 type SettingsRevision = { version: number; settings: { events: boolean } };
 
@@ -26,8 +26,11 @@ type Mailbox = {
   access: Record<string, Permissions>;
 };
 
-const labels: Record<Provider, string> = {
+const labels = {
   qq: "QQ Mail",
+  qiye: "Aliyun Mail",
+  "163": "NetEase 163 Mail",
+  "126": "NetEase 126 Mail",
   gmail: "Gmail",
   outlook: "Outlook.com",
   generic: "Custom IMAP",
@@ -171,11 +174,11 @@ function editor(a?: Mailbox) {
         </fieldset>
         <p class="folder-status" id="folder-status" role="status">${a ? "" : "Add this mailbox to sync its other folders."}</p>
         <p class="folder-status">Junk folders are excluded from notifications.</p>
+        ${selectField("Event source", "event-source", a?.event_source, { "": "Service default", auto: "Auto", "imap-idle": "IMAP IDLE", polling: "IMAP polling", eas: "ActiveSync" })}
       </section>
       <div id="mail-server-fields"></div>
-      <details class="form-section"><summary>Folder and push settings</summary>
+      <details class="form-section"><summary>Mailbox folders and ActiveSync</summary>
         <div class="field-grid">
-          ${selectField("Event source", "event-source", a?.event_source, { "": "Service default", auto: "Auto", "imap-idle": "IMAP IDLE", eas: "ActiveSync" })}
           ${field("Drafts folder", "drafts", a?.drafts)}${field("Trash folder", "trash", a?.trash)}
         </div>
         <details><summary>ActiveSync</summary>
@@ -198,10 +201,12 @@ function editor(a?: Mailbox) {
 
 function credentials(provider: Provider, a?: Mailbox, mode = a?.oauth_client_id || provider === "outlook" || (!a && provider === "gmail") ? "oauth" : "password") {
   const select = provider === "gmail" ? selectField("Sign-in method", "auth-mode", mode, { oauth: "Google OAuth", password: "Google app password" }) : "";
+  const passwordLabel = provider === "qiye" ? "Client security password"
+    : provider === "gmail" || provider === "generic" ? "App password" : "Client authorization code";
   node("credentials").innerHTML = select + (mode === "oauth"
     ? field("OAuth client ID", "oauth-client-id", a?.oauth_client_id, { required: true }) +
       field("OAuth client secret", "oauth-client-secret", "", { type: "password", placeholder: a?.configured ? "Leave blank to keep saved secret" : "If required by your app" })
-    : field(provider === "qq" ? "Client authorization code" : "App password", "mail-password", "", { type: "password", required: !a?.configured, placeholder: a?.configured ? "Leave blank to keep saved credential" : "" }));
+    : field(passwordLabel, "mail-password", "", { type: "password", required: !a?.configured, placeholder: a?.configured ? "Leave blank to keep saved credential" : "" }));
   const picker = document.querySelector<HTMLSelectElement>("#auth-mode");
   if (picker) picker.onchange = () => credentials(provider, a, picker.value);
 }
@@ -298,6 +303,7 @@ function render() {
   provider.onchange = () => {
     credentials(provider.value as Provider);
     serverFields(provider.value as Provider);
+    node<HTMLSelectElement>("event-source").value = provider.value === "163" || provider.value === "126" ? "polling" : "";
   };
   const notifications = node<HTMLInputElement>("notify-mailbox");
   const folders = node<HTMLFieldSetElement>("notification-folders");

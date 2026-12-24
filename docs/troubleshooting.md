@@ -4,6 +4,8 @@
 
 Run the PostgreSQL-backed Go suite in the README. `TestMailEventsEndToEnd` exercises both MCP discovery versions, a signed callback to a synthetic receiver, filter matching, retries, and catch-up after a watcher restart.
 
+`TestAliyunAndNetEaseIncomingMailEvents` exercises Aliyun-style IDLE and NetEase-style polling under one subscription with a signed callback for each mailbox.
+
 ## Live ChatGPT acceptance
 
 Use an authorized bearer token and a public HTTPS MCP endpoint. Set `MAIL_MCP_BEARER_TOKEN` and run `scripts/diagnose-mcp.py https://mail.example.com/mcp`. Enter the token when prompted or supply a private file using `--token-file`. The script verifies anonymous rejection, both discovery methods, event and tool schemas, and available read tools.
@@ -21,6 +23,10 @@ An MCP client with bearer support can subscribe to `email.received` over the sam
 | DNS returns Fake-IP | Verify that the local transparent proxy handles the resolved route. If intended, add `198.18.0.0/15` to `MCP_EVENTS_ALLOWED_CIDRS` and restart all replicas. TLS still validates the original hostname. |
 | No watcher activity or new events | Check the source mode, account authorization, folder, and provider logs. Verify advertised push support and that real arrivals generate push notifications. A baseline intentionally ignores content already present when subscribing. |
 | Outbox grows | Check callback outcome, retry metrics, database connectivity, and grant validity. A process failure after acknowledgement can cause a repeat delivery with the same ID. |
+
+## Aliyun and NetEase capability checks
+
+Public pre-login CAPABILITY over verified TLS advertised IDLE at `imap.qiye.aliyun.com`. The public `imap.163.com` and `imap.126.com` endpoints omitted IDLE in that check. The three endpoints accepted pre-login client identification. For live verification, use an authorized test mailbox, test the connection and sync folders in the console, then subscribe to `email.received` and observe an independently arriving message. Check Aliyun delivery before the IDLE heartbeat and NetEase delivery across a polling interval. Authenticated provider behavior remains pending this test.
 
 ## Gmail and Outlook.com capability checks
 

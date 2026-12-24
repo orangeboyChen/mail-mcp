@@ -339,6 +339,9 @@ func (s *Service) watch(ctx context.Context, t postgres.Target, a mail.Account) 
 		case strategy == "eas":
 			mode = "eas"
 			listener, err = s.EAS.Open(ctx, a, t.Folder)
+		case strategy == "polling":
+			mode = "polling"
+			listener, err = poller{s.PollInterval}, nil
 		default:
 			listener, err = s.Idle.Open(ctx, a, t.Folder)
 			if strategy == "auto" && (errors.Is(err, imapmail.ErrNoIdle) || failures >= 3 || unreliable) && a.EASURL != "" {

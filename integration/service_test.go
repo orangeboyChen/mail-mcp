@@ -834,7 +834,6 @@ func TestUIDResetSuppressionsAndTerminalCallbacks(t *testing.T) {
 }
 
 func TestPushFallbackIsExplicit(t *testing.T) {
-	g := NewWithT(t)
 	s := db(t)
 	a, account, _ := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev2: {}})
 	r := &receiver{initial: bytes.Repeat([]byte{1}, 32)}
@@ -842,14 +841,18 @@ func TestPushFallbackIsExplicit(t *testing.T) {
 	defer hook.Close()
 	for _, mode := range []string{"auto", "eas", "polling"} {
 		t.Run(mode, func(t *testing.T) {
+			g := NewWithT(t)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			signal := make(chan string, 2)
 			current := account
-			if mode != "polling" {
+			strategy := mode
+			if mode == "polling" {
+				strategy = "auto"
+			} else {
 				current.EASURL = "https://configured.example.invalid"
 			}
-			e := &events.Service{Store: s, Accounts: []mail.Account{current}, IMAP: a, Strategy: mode,
+			e := &events.Service{Store: s, Accounts: []mail.Account{current}, IMAP: a, Strategy: strategy,
 				Idle: wakeFunc(func(context.Context, mail.Account, string) (mail.Listener, error) {
 					signal <- "idle"
 					return nil, imapmail.ErrNoIdle

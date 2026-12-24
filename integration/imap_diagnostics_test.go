@@ -23,17 +23,28 @@ import (
 
 func TestQQFolderListingIdentifiesClientAndClassifiesLoginRejection(t *testing.T) {
 	t.Run("legacy login", func(t *testing.T) {
-		testQQAuthentication(t, "IMAP4rev1 ID", "LOGIN")
+		testPasswordAuthentication(t, mail.ProviderQQ, "IMAP4rev1 ID", "LOGIN")
 	})
 	t.Run("plain authentication", func(t *testing.T) {
-		testQQAuthentication(t, "IMAP4rev1 ID AUTH=PLAIN AUTH=LOGIN", "AUTHENTICATE PLAIN")
+		testPasswordAuthentication(t, mail.ProviderQQ, "IMAP4rev1 ID AUTH=PLAIN AUTH=LOGIN", "AUTHENTICATE PLAIN")
 	})
 	t.Run("plain authentication with initial response", func(t *testing.T) {
-		testQQAuthentication(t, "IMAP4rev1 ID AUTH=PLAIN SASL-IR", "AUTHENTICATE PLAIN")
+		testPasswordAuthentication(t, mail.ProviderQQ, "IMAP4rev1 ID AUTH=PLAIN SASL-IR", "AUTHENTICATE PLAIN")
 	})
 }
 
-func testQQAuthentication(t *testing.T, caps, method string) {
+func TestAliyunAndNetEaseIMAPAuthentication(t *testing.T) {
+	t.Run(mail.ProviderQiye, func(t *testing.T) {
+		testPasswordAuthentication(t, mail.ProviderQiye, "IMAP4rev1 ID IDLE SASL-IR AUTH=XOAUTH2", "LOGIN")
+	})
+	for _, provider := range []string{mail.Provider163, mail.Provider126} {
+		t.Run(provider, func(t *testing.T) {
+			testPasswordAuthentication(t, provider, "IMAP4rev1 ID SASL-IR AUTH=XOAUTH2", "LOGIN")
+		})
+	}
+}
+
+func testPasswordAuthentication(t *testing.T, provider, caps, method string) {
 	t.Helper()
 	g := NewWithT(t)
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
@@ -55,7 +66,7 @@ func testQQAuthentication(t *testing.T, caps, method string) {
 			}
 			_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 			sessions.Add(1)
-			runQQFixture(conn, caps, &identified, &attempts)
+			runPasswordFixture(conn, provider, caps, &identified, &attempts)
 		}
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-done })
@@ -63,7 +74,7 @@ func testQQAuthentication(t *testing.T, caps, method string) {
 	adapter := imapmail.New(3*time.Second, time.Second, 1<<20, 1<<16, 1, 1)
 	adapter.TLS = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	defer adapter.Close()
-	account := mail.Account{ID: "fixture", Provider: mail.ProviderQQ, IMAP: listener.Addr().String(),
+	account := mail.Account{ID: "fixture", Provider: provider, IMAP: listener.Addr().String(),
 		User: "fixture", Password: "synthetic-authorization-code"}
 	folders, err := adapter.Folders(t.Context(), account)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -84,10 +95,14 @@ func testQQAuthentication(t *testing.T, caps, method string) {
 	g.Expect(sessions.Load()).To(Equal(int64(2)))
 }
 
-func runQQFixture(conn net.Conn, caps string, identified, attempts *atomic.Int64) {
+func runPasswordFixture(conn net.Conn, provider, caps string, identified, attempts *atomic.Int64) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)
-	_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY %s] fixture ready\r\n", caps)
+	if provider == mail.ProviderQQ {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY %s] fixture ready\r\n", caps)
+	} else {
+		_, _ = fmt.Fprint(conn, "* OK fixture ready\r\n")
+	}
 	identifiedSession := false
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -99,14 +114,14 @@ func runQQFixture(conn net.Conn, caps string, identified, attempts *atomic.Int64
 		case "CAPABILITY":
 			_, _ = fmt.Fprintf(conn, "* CAPABILITY %s\r\n%s OK CAPABILITY\r\n", caps, tag)
 		case "ID":
-			identifiedSession = strings.Contains(scanner.Text(), `"name" "Mail MCP"`)
+			identifiedSession = strings.Join(fields[2:], " ") == `("name" "Mail MCP")`
 			if identifiedSession {
 				identified.Add(1)
 			}
 			_, _ = fmt.Fprintf(conn, "* ID NIL\r\n%s OK ID\r\n", tag)
 		case "LOGIN", "AUTHENTICATE":
 			attempts.Add(1)
-			if identifiedSession && qqFixtureCredentials(conn, scanner, caps, fields) {
+			if identifiedSession && passwordFixtureCredentials(conn, scanner, caps, fields) {
 				_, _ = fmt.Fprintf(conn, "%s OK authenticated\r\n", tag)
 			} else {
 				_, _ = fmt.Fprintf(conn, "%s NO [AUTHENTICATIONFAILED] provider echoed raw text\r\n", tag)
@@ -119,7 +134,7 @@ func runQQFixture(conn net.Conn, caps string, identified, attempts *atomic.Int64
 	}
 }
 
-func qqFixtureCredentials(conn net.Conn, scanner *bufio.Scanner, caps string, fields []string) bool {
+func passwordFixtureCredentials(conn net.Conn, scanner *bufio.Scanner, caps string, fields []string) bool {
 	if !strings.Contains(caps, "AUTH=PLAIN") {
 		return len(fields) == 4 && fields[1] == "LOGIN" &&
 			fields[2] == `"fixture"` && fields[3] == `"synthetic-authorization-code"`
