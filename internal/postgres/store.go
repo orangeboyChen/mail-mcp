@@ -21,9 +21,10 @@ import (
 )
 
 type Store struct {
-	DB   *gorm.DB
-	pool *sql.DB
-	seal cipher.AEAD
+	DB         *gorm.DB
+	OAuthGrant mcpauth.Auth
+	pool       *sql.DB
+	seal       cipher.AEAD
 }
 
 func connect(ctx context.Context, url string) (*gorm.DB, error) {

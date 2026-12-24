@@ -48,7 +48,7 @@ func (s *Service) List(ctx context.Context) ([]AccountInfo, error) {
 		return nil, err
 	}
 	for _, a := range accounts {
-		if p, ok := a.Access[id.Principal]; ok {
+		if p, ok := a.Access[mcpauth.AccessPrincipal(id.Principal)]; ok {
 			out = append(out, AccountInfo{Name: a.Name(), ID: a.ID, Address: a.Address, Provider: a.Provider, Permissions: p})
 		}
 	}
@@ -67,7 +67,7 @@ func (s *Service) Account(ctx context.Context, id string) (domain.Account, domai
 	}
 	for _, a := range accounts {
 		if a.ID == id {
-			if p, ok := a.Access[principal]; ok {
+			if p, ok := a.Access[mcpauth.AccessPrincipal(principal)]; ok {
 				return a, p, nil
 			}
 		}
@@ -395,7 +395,7 @@ func (s *Service) Flag(ctx context.Context, id, flag string, value bool) error {
 	if err != nil {
 		return err
 	}
-	if mcpauth.From(ctx).Grant == "" || s.Store == nil || !a.Access[mcpauth.From(ctx).Principal].Organize {
+	if mcpauth.From(ctx).Grant == "" || s.Store == nil || !a.Access[mcpauth.AccessPrincipal(mcpauth.From(ctx).Principal)].Organize {
 		return errors.New("organize permission is disabled")
 	}
 	return s.Mailbox.Flag(ctx, a, l, flag, value)

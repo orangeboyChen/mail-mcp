@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,8 @@ func configure(t *testing.T) {
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
 	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
 	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
+	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL", "")
+	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 }
 
@@ -341,4 +345,51 @@ func TestEnvironmentBearerRotationAcrossReplicas(t *testing.T) {
 	g.Expect(discover(current, first)).To(Equal(401))
 	g.Expect(discover(old, first)).To(Equal(401))
 	g.Expect(discover(old, second)).To(Equal(401))
+}
+
+func TestOAuthGatewayStartup(t *testing.T) {
+	g := NewWithT(t)
+	configure(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
+	const statusToken = "synthetic-gateway-status-token-123456789"
+	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+statusToken {
+			w.WriteHeader(401)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "principal": "owner", "expires_at": time.Now().Add(time.Hour)})
+	}))
+	defer status.Close()
+	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL", status.URL+"/_sidecar/grant-status")
+	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN", statusToken)
+	addr := address(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, false, "", false, addr) }()
+	client := &http.Client{Timeout: time.Second}
+	g.Eventually(func() int {
+		resp, err := client.Get("http://" + addr + "/readyz")
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}).WithTimeout(5 * time.Second).Should(Equal(204))
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`))
+	g.Expect(err).NotTo(HaveOccurred())
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(mcpauth.PrincipalHeader, "owner")
+	req.Header.Set(mcpauth.GrantHeader, "grant")
+	resp, err := client.Do(req)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(resp.StatusCode).To(Equal(200))
+	g.Expect(string(body)).To(ContainSubstring("serverInfo"))
+	cancel()
+	g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 }

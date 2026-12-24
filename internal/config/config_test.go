@@ -137,3 +137,30 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 	}
 	g.Expect(settings).To(BeEmpty(), "environment settings missing from .env.example")
 }
+
+func TestOAuthGatewayConfiguration(t *testing.T) {
+	g := NewWithT(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("MAIL_MCP_BEARER_TOKEN", strings.Repeat("b", 32))
+	for _, tc := range []struct{ url, token, problem string }{
+		{"", "", ""},
+		{"http://127.0.0.1:8080/_sidecar/grant-status", strings.Repeat("a", 32), ""},
+		{"http://[::1]:8080/_sidecar/grant-status", strings.Repeat("a", 32), ""},
+		{"", strings.Repeat("a", 32), "URL"},
+		{"http://192.0.2.1:8080/_sidecar/grant-status", strings.Repeat("a", 32), "URL"},
+		{"http://127.0.0.1:8080/_sidecar/grant-status", "short", "TOKEN"},
+		{"http://127.0.0.1:8080/_sidecar/grant-status", strings.Repeat("b", 32), "TOKEN"},
+	} {
+		t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL", tc.url)
+		t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN", tc.token)
+		c, err := Load()
+		if tc.problem == "" {
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(c.OAuthGrantStatusURL).To(Equal(tc.url))
+			g.Expect(c.OAuthGrantStatusToken).To(Equal(tc.token))
+		} else {
+			g.Expect(err).To(MatchError(ContainSubstring("MAIL_MCP_OAUTH_GRANT_STATUS_" + tc.problem)))
+		}
+	}
+}

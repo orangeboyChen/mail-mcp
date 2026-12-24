@@ -93,7 +93,7 @@ func (s *Service) account(ctx context.Context, q *gorm.DB, principal, id string)
 	}
 	for _, a := range accounts {
 		if a.ID == id {
-			_, ok := a.Access[principal]
+			_, ok := a.Access[mcpauth.AccessPrincipal(principal)]
 			return a, ok, nil
 		}
 	}
@@ -105,7 +105,7 @@ func available(id mcpauth.Identity, accounts []mail.Account) bool {
 		return false
 	}
 	for _, a := range accounts {
-		if _, ok := a.Access[id.Principal]; ok {
+		if _, ok := a.Access[mcpauth.AccessPrincipal(id.Principal)]; ok {
 			return true
 		}
 	}
@@ -168,7 +168,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 	}
 	var accounts []mail.Account
 	for _, a := range all {
-		if _, ok := a.Access[id.Principal]; ok && (p.Arguments.Account == "" || p.Arguments.Account == a.ID) {
+		if _, ok := a.Access[mcpauth.AccessPrincipal(id.Principal)]; ok && (p.Arguments.Account == "" || p.Arguments.Account == a.ID) {
 			accounts = append(accounts, a)
 		}
 	}
@@ -299,7 +299,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 				if err != nil {
 					return err
 				}
-				_, allowed := record.Account.Access[id.Principal]
+				_, allowed := record.Account.Access[mcpauth.AccessPrincipal(id.Principal)]
 				if !allowed || !slices.Equal(folders, record.Account.NotificationFolders(p.Arguments.Folder)) {
 					problem = rpcError(-32602, "Mailbox notifications changed; retry the subscription")
 					return nil
