@@ -1368,3 +1368,112 @@ func TestIncompleteMIMEOverMCP(t *testing.T) {
 		})
 	}
 }
+
+// sizedFetch sends the literal length and RFC822.SIZE independently.
+type sizedFetch struct {
+	imapserver.Session
+	raw      string
+	reported int64
+	fail     bool
+}
+
+func (s sizedFetch) Fetch(w *imapserver.FetchWriter, set imap.NumSet, opts *imap.FetchOptions) error {
+	if len(opts.BodySection) == 0 {
+		return s.Session.Fetch(w, set, opts)
+	}
+	resp := w.CreateMessage(1)
+	resp.WriteUID(1)
+	resp.WriteRFC822Size(s.reported)
+	body := resp.WriteBodySection(opts.BodySection[0], int64(len(s.raw)))
+	if _, err := io.WriteString(body, s.raw); err != nil {
+		return err
+	}
+	if err := body.Close(); err != nil {
+		return err
+	}
+	if err := resp.Close(); err != nil {
+		return err
+	}
+	if s.fail {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "synthetic rejection"}
+	}
+	return nil
+}
+
+func TestFetchSizeOverMCP(t *testing.T) {
+	const html = "<p>First</p>\r\n<p>Second</p>"
+	data := []byte{0, 1, 2, 0xff, '\r', '\n', 0, 42}
+	prefix := "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" +
+		"Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n" + mail.Base64([]byte(html)) +
+		"\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + mail.Base64(data)
+	raw := prefix + "\r\n--b--"
+	incomplete := prefix + "\r\n--b\r\nContent-Type: text/plain\r\n\r\n"
+	size := int64(len(raw))
+	lfSize := func(s string) int64 { return int64(len(strings.ReplaceAll(s, "\r\n", "\n"))) }
+	store := db(t)
+	for _, tc := range []struct {
+		name, literal   string
+		reported, limit int64
+		fail            bool
+		wantErr         string
+	}{
+		{"LF count with CRLF literal", raw, lfSize(raw), size, false, ""},
+		{"undercount unrelated to line endings", raw, size - 37, size, false, ""},
+		{"short despite valid MIME", raw, size + 1, size + 1, false, "fetch: size mismatch"},
+		{"incomplete with LF count", incomplete, lfSize(incomplete), int64(len(incomplete)), false, "fetch: size mismatch"},
+		{"literal too large", raw, lfSize(raw), size - 1, false, mail.ErrTooLarge.Error()},
+		{"reported too large", raw, size + 1, size, false, mail.ErrTooLarge.Error()},
+		{"command rejected after literal", raw, lfSize(raw), size, true, mail.ErrUnavailable.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}}, func(session imapserver.Session) imapserver.Session {
+				return sizedFetch{session, tc.literal, tc.reported, tc.fail}
+			})
+			a.MaxMessage = tc.limit
+			row := inbound(t, u, "INBOX", "sample", "Synthetic")
+			loc := mail.Location{Account: account.ID, Folder: "INBOX", Epoch: row.UIDValidity, UID: uint32(row.UID)}
+			svc := &app.Service{Accounts: []mail.Account{account}, Mailbox: a, Store: store}
+			gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), nil, store.Active, slog.New(slog.NewTextHandler(io.Discard, nil))))
+			for _, name := range []string{"read_message", "list_attachments", "download_attachment"} {
+				args := map[string]any{"message_id": loc.ID()}
+				if name == "download_attachment" {
+					args["part"] = 1
+				}
+				resp := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
+					"name": name, "arguments": args,
+					"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}},
+				}, true)
+				var result struct {
+					Error bool `json:"isError"`
+					Data  struct {
+						HTML        string            `json:"html"`
+						Attachments []mail.Attachment `json:"attachments"`
+						Base64      string            `json:"base64"`
+						Incomplete  bool              `json:"mime_incomplete"`
+					} `json:"structuredContent"`
+				}
+				g.Expect(json.Unmarshal(resp["result"], &result)).To(Succeed())
+				g.Expect(result.Error).To(Equal(tc.wantErr != ""), name)
+				if tc.wantErr != "" {
+					g.Expect(string(resp["result"])).To(ContainSubstring(tc.wantErr))
+					g.Expect(result.Data).To(BeZero())
+					continue
+				}
+				g.Expect(result.Data.Incomplete).To(BeFalse())
+				if name == "read_message" {
+					g.Expect(result.Data.HTML).To(Equal(html))
+				}
+				if name == "download_attachment" {
+					decoded, err := base64.StdEncoding.DecodeString(result.Data.Base64)
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(decoded).To(Equal(data))
+				} else {
+					g.Expect(result.Data.Attachments).To(HaveLen(1))
+					g.Expect(result.Data.Attachments[0]).To(Equal(mail.Attachment{Part: 1, Name: "sample.bin", Type: "application/octet-stream", Size: len(data)}))
+				}
+			}
+		})
+	}
+}
