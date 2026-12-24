@@ -86,7 +86,7 @@ func (a *Adapter) CheckOAuth(ctx context.Context, account mail.Account, token ma
 func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.AccessToken, changes chan<- struct{}) (connection, error) {
 	host, _, err := net.SplitHostPort(account.IMAP)
 	if err != nil {
-		return connection{}, mail.ErrUnavailable
+		return connection{}, &Failure{Phase: "connect", Reason: "invalid_endpoint"}
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if a.TLS != nil {
@@ -95,10 +95,14 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 	config.ServerName = host
 	setup, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
-	dialer := tls.Dialer{Config: config}
-	conn, err := dialer.DialContext(setup, "tcp", account.IMAP)
+	raw, err := (&net.Dialer{}).DialContext(setup, "tcp", account.IMAP)
 	if err != nil {
-		return connection{}, mail.ErrUnavailable
+		return connection{}, failed(setup, "connect", err)
+	}
+	conn := tls.Client(raw, config)
+	if err := conn.HandshakeContext(setup); err != nil {
+		_ = conn.Close()
+		return connection{}, failed(setup, "tls", err)
 	}
 	stopSetup := context.AfterFunc(setup, func() { _ = conn.Close() })
 	defer stopSetup()
@@ -114,6 +118,17 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 		}},
 	})
 	session := connection{client: client, network: conn, expires: token.Expiry}
+	if err := client.WaitGreeting(); err != nil {
+		session.close()
+		return connection{}, failed(setup, "greeting", err)
+	}
+	if account.Provider == mail.ProviderQQ && client.Caps().Has(imap.CapID) {
+		// QQ Mail advertises RFC 2971 before login. Identify the client without sending account data in ID.
+		if _, err := client.ID(&imap.IDData{Name: "Mail MCP"}).Wait(); err != nil && !commandRejected(err) {
+			session.close()
+			return connection{}, failed(setup, "identify_client", err)
+		}
+	}
 	if account.OAuth.ID != "" {
 		if token.Value == "" || !token.Expiry.After(time.Now()) {
 			session.close()
@@ -125,7 +140,7 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 	}
 	if err != nil || setup.Err() != nil {
 		session.close()
-		return connection{}, mail.ErrUnavailable
+		return connection{}, failed(setup, "authenticate", err)
 	}
 	return session, nil
 }
@@ -170,7 +185,7 @@ func (a *Adapter) run(ctx context.Context, account mail.Account, f func(*imapcli
 	select {
 	case a.tools <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		return failed(ctx, "connection_pool", ctx.Err())
 	}
 	released := false
 	defer func() {
@@ -202,20 +217,27 @@ func (a *Adapter) run(ctx context.Context, account mail.Account, f func(*imapcli
 		return nil
 	}
 	session.close()
+	if ctx.Err() != nil {
+		var detail *Failure
+		if errors.As(err, &detail) {
+			return failed(ctx, detail.Phase, err)
+		}
+		return ctx.Err()
+	}
 	return err
 }
 
 func (a *Adapter) Check(ctx context.Context, account mail.Account) error {
 	return a.run(ctx, account, func(c *imapclient.Client) error {
 		if err := c.Noop().Wait(); err != nil {
-			return mail.ErrUnavailable
+			return failed(ctx, "noop", err)
 		}
 		return nil
 	})
 }
 
 func (a *Adapter) Folders(ctx context.Context, account mail.Account) ([]mail.FolderInfo, error) {
-	return a.listFolders(ctx, account, "*")
+	return a.listFolders(ctx, account, "*", true)
 }
 
 func (a *Adapter) JunkFolder(ctx context.Context, account mail.Account, folder string) (bool, error) {
@@ -225,36 +247,41 @@ func (a *Adapter) JunkFolder(ctx context.Context, account mail.Account, folder s
 	if folder == "INBOX" {
 		return false, nil
 	}
-	folders, err := a.listFolders(ctx, account, folder)
+	folders, err := a.listFolders(ctx, account, folder, false)
 	return slices.ContainsFunc(folders, func(info mail.FolderInfo) bool {
 		return info.Name == folder && info.Junk()
 	}), err
 }
 
-func (a *Adapter) listFolders(ctx context.Context, account mail.Account, pattern string) (out []mail.FolderInfo, err error) {
-	out = []mail.FolderInfo{}
+func (a *Adapter) listFolders(ctx context.Context, account mail.Account, pattern string, allowPlainFallback bool) (out []mail.FolderInfo, err error) {
 	err = a.run(ctx, account, func(c *imapclient.Client) error {
 		var options *imap.ListOptions
-		if c.Caps().Has(imap.CapSpecialUse) {
+		if caps := c.Caps(); caps.Has(imap.CapSpecialUse) && (caps.Has(imap.CapIMAP4rev2) || caps.Has(imap.CapListExtended)) {
 			options = &imap.ListOptions{ReturnSpecialUse: true}
 		}
-		list := c.List("", pattern, options)
-		for item := list.Next(); item != nil; item = list.Next() {
-			if len(out) >= 1000 {
-				break
-			}
-			info := mail.FolderInfo{Name: item.Mailbox, Attributes: []string{}}
-			for _, attr := range item.Attrs {
-				info.Attributes = append(info.Attributes, string(attr))
-			}
-			out = append(out, info)
+		var listErr error
+		out, listErr = collectFolders(c.List("", pattern, options))
+		if options != nil && allowPlainFallback && commandRejected(listErr) {
+			out, listErr = collectFolders(c.List("", pattern, nil))
 		}
-		if err := list.Close(); err != nil {
-			return mail.ErrUnavailable
+		if listErr != nil {
+			return failed(ctx, "list_folders", listErr)
 		}
 		return nil
 	})
 	return
+}
+
+func collectFolders(list *imapclient.ListCommand) ([]mail.FolderInfo, error) {
+	out := []mail.FolderInfo{}
+	for item := list.Next(); item != nil && len(out) < 1000; item = list.Next() {
+		info := mail.FolderInfo{Name: item.Mailbox, Attributes: make([]string, 0, len(item.Attrs))}
+		for _, attr := range item.Attrs {
+			info.Attributes = append(info.Attributes, string(attr))
+		}
+		out = append(out, info)
+	}
+	return out, list.Close()
 }
 
 func selected(c *imapclient.Client, folder string, write bool) (mail.Snapshot, error) {

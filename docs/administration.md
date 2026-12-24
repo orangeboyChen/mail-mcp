@@ -19,7 +19,7 @@ Login sessions expire after eight hours. Authentication challenges expire after 
 
 ## Manage mailboxes
 
-Use **Add mailbox** to enter the provider, address, optional display name, and MCP permissions. Mail MCP generates the mailbox ID. Renaming a mailbox preserves its ID and existing message references. Configuration is read directly from PostgreSQL by all replicas. The password and OAuth secret fields accept replacements. The API returns account settings and authorization status without the stored secrets. **Test connection** checks IMAP authentication.
+Use **Add mailbox** to enter the provider, address, optional display name, and MCP permissions. Mail MCP generates the mailbox ID. Renaming a mailbox preserves its ID and existing message references. Configuration is read directly from PostgreSQL by all replicas. The password and OAuth secret fields accept replacements. The API returns account settings and authorization status without the stored secrets. **Test connection** checks IMAP authentication. Connection and folder-sync failures show a request ID that identifies the operation, stage, and outcome in the server logs.
 
 - QQ Mail uses a client authorization code. Gmail can use an eligible Google app password or OAuth. Outlook.com requires provider OAuth. The console uses provider defaults for IMAP and SMTP. Custom IMAP accounts expose connection settings.
 - For browser-based provider OAuth, register the configured origin followed by `/admin/oauth/callback`. If the provider requires a desktop application flow, use `-authorize <account-id>` from the terminal. [Mailbox OAuth](mailbox-oauth.md)

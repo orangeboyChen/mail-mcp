@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/config"
+	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mailauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
@@ -174,11 +176,11 @@ func (s *Server) checkMailbox(w http.ResponseWriter, r *http.Request) {
 		mailboxError(w, err)
 		return
 	}
-	if err := s.imap.Check(r.Context(), rec.Account); err != nil {
-		imapError(w, err)
-		return
+	start := time.Now()
+	err = s.imap.Check(r.Context(), rec.Account)
+	if s.imapResult(w, r, rec.Account, "test_connection", start, err) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	w.WriteHeader(204)
 }
 
 func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
@@ -187,9 +189,9 @@ func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
 		mailboxError(w, err)
 		return
 	}
+	start := time.Now()
 	folders, err := s.imap.Folders(r.Context(), rec.Account)
-	if err != nil {
-		imapError(w, err)
+	if !s.imapResult(w, r, rec.Account, "sync_folders", start, err, "folder_count", len(folders)) {
 		return
 	}
 	names, junk := []string{}, []string{}
@@ -208,12 +210,44 @@ func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, 200, map[string]any{"folders": slices.Compact(names), "junk_folders": slices.Compact(junk)})
 }
 
-func imapError(w http.ResponseWriter, err error) {
-	if errors.Is(err, mail.ErrOAuthRequired) {
-		problem(w, 409, "Authorize this mailbox with its provider first.")
-		return
+func (s *Server) imapResult(w http.ResponseWriter, r *http.Request, account mail.Account, operation string, start time.Time, err error, attrs ...any) bool {
+	id := rand.Text()
+	w.Header().Set("X-Request-Id", id)
+	attrs = append(attrs, "request_id", id, "operation", operation, "provider", account.Provider, "account_id", account.ID, "duration", time.Since(start))
+	if err == nil {
+		s.log.InfoContext(r.Context(), "Admin IMAP operation succeeded", attrs...)
+		return true
 	}
-	problem(w, 502, "IMAP connection failed. Check the host and mailbox credential.")
+	status, message := http.StatusBadGateway, "The IMAP operation failed."
+	phase, reason := operation, "unavailable"
+	var detail *imapmail.Failure
+	switch {
+	case errors.Is(err, mail.ErrOAuthRequired):
+		status, message = http.StatusConflict, "Authorize this mailbox with its provider first."
+		phase, reason = "authenticate", "oauth_required"
+	case errors.As(err, &detail):
+		phase, reason = detail.Phase, detail.Reason
+		attrs = append(attrs, "imap_status", detail.Status, "imap_code", detail.Code)
+		switch {
+		case reason == "authentication_rejected" && account.Provider == mail.ProviderQQ:
+			message = "QQ Mail rejected the IMAP login. Check that IMAP is enabled and use a current client authorization code."
+		case reason == "authentication_rejected":
+			message = "The mail provider rejected the IMAP login. Check the mailbox credentials."
+		case reason == "timeout":
+			message = "The IMAP server timed out. Check connectivity from Mail MCP."
+		case reason == "dns_lookup_failed":
+			message = "Mail MCP could not resolve the IMAP server hostname."
+		case phase == "tls":
+			message = "Mail MCP could not establish a verified TLS connection to the IMAP server."
+		case phase == "list_folders":
+			message = "The IMAP server could not list the mailbox folders."
+		case phase == "connect":
+			message = "Mail MCP could not connect to the IMAP server."
+		}
+	}
+	s.log.WarnContext(r.Context(), "Admin IMAP operation failed", append(attrs, "phase", phase, "reason", reason)...)
+	problem(w, status, message+" Request ID "+id+".")
+	return false
 }
 
 func mailboxError(w http.ResponseWriter, err error) {
