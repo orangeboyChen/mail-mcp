@@ -12,6 +12,7 @@ import (
 
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"gorm.io/gorm"
 )
@@ -111,7 +112,7 @@ func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, w postgres.Watch, la
 		return nil
 	}
 	for _, sub := range subs {
-		if _, ok := account.Access[sub.Principal]; !ok {
+		if _, ok := account.Access[mcpauth.AccessPrincipal(sub.Principal)]; !ok {
 			continue
 		}
 		active, err := s.Store.ActiveTx(ctx, tx, sub.Identity())

@@ -64,7 +64,7 @@ func (s *Service) SearchAll(ctx context.Context, input AllMailSearch) (AllMailRe
 	principal := mcpauth.From(ctx).Principal
 	var authorized []mail.Account
 	for _, a := range accounts {
-		if _, ok := a.Access[principal]; ok {
+		if _, ok := a.Access[mcpauth.AccessPrincipal(principal)]; ok {
 			authorized = append(authorized, a)
 		}
 	}

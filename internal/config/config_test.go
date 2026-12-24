@@ -162,7 +162,7 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 	template, err := os.ReadFile("../../.env.example")
 	g.Expect(err).NotTo(HaveOccurred())
 	settings := map[string]bool{}
-	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_)[A-Z_]+)"`)
+	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_|OAUTH_|MCP_PUBLIC_)[A-Z_]+)"`)
 	for _, file := range []string{"config.go", "settings.go"} {
 		source, err := os.ReadFile(file)
 		g.Expect(err).NotTo(HaveOccurred())
@@ -176,4 +176,27 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 		delete(settings, key)
 	}
 	g.Expect(settings).To(BeEmpty(), "environment settings missing from .env.example")
+}
+
+func TestNativeOAuthConfig(t *testing.T) {
+	g := NewWithT(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "https://admin.example")
+	t.Setenv("MCP_PUBLIC_ORIGIN", "")
+	t.Setenv("OAUTH_ISSUER", "https://id.example")
+	t.Setenv("OAUTH_CLIENT_ID", "mail")
+	t.Setenv("OAUTH_CLIENT_SECRET", "synthetic")
+	t.Setenv("OAUTH_ALLOWED_EMAIL", "user@example.com")
+	cfg, err := Load()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cfg.MCPPublicOrigin).To(Equal("https://admin.example"))
+	g.Expect(cfg.OAuth.Enabled()).To(BeTrue())
+	t.Setenv("MCP_PUBLIC_ORIGIN", "https://mcp.example")
+	cfg, err = Load()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cfg.MCPPublicOrigin).To(Equal("https://mcp.example"))
+	t.Setenv("MCP_PUBLIC_ORIGIN", "http://mcp.example")
+	_, err = Load()
+	g.Expect(err).To(HaveOccurred())
 }

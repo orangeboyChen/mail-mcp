@@ -15,10 +15,18 @@ The setup command prints a one-time token to your terminal. Paste it into the co
 
 ## Client authentication and health
 
-Send `Authorization: Bearer <token>` on every HTTP MCP request, including discovery through localhost. The local `-stdio` transport provides read-only mailbox access to a trusted process. Native webhooks use HTTP transport and require a configured bearer token.
+For direct access, send `Authorization: Bearer <token>` on every HTTP MCP request, including discovery through localhost. The local `-stdio` transport provides read-only mailbox access to a trusted process. Native webhooks use HTTP transport and require a configured bearer token.
 
 Set the same `MAIL_MCP_BEARER_TOKEN` on each replica. Restart the service after setting, replacing, or clearing the token. With Compose, rerun `docker compose -f deploy/compose.yaml up -d` after editing `.env` to apply the new value. Rotation invalidates outstanding subscriptions and confirmations tied to the previous credential. Set `MAIL_MCP_METRICS=true` to enable `/metrics` with the same bearer token.
 
-The sample supports MCP clients that can supply a bearer token. A ChatGPT connection requiring OAuth discovery needs its own compatible deployment integration before a live subscription can be verified.
+### Native MCP OAuth
+
+Mail MCP serves OAuth on the same HTTP listener as the MCP and Passkey console. No separate gateway or database is required. Set the four `OAUTH_*` variables in the configuration reference together, and optionally set `MCP_PUBLIC_ORIGIN` to the HTTPS origin reached by ChatGPT if different from the console. Partial OAuth configuration fails startup; leaving all four empty preserves only direct Bearer authentication, never anonymous access.
+
+Register a confidential client with your OIDC provider with callback `<MCP_PUBLIC_ORIGIN>/.auth/oidc/callback`. The issuer must provide a verified email for the configured administrator, and access is governed by the existing per-mailbox permissions. The provider handles the sign-in; Mail MCP itself handles the MCP OAuth authorization code, S256 PKCE, CIMD, token/refresh and revocation endpoints. This follows the Relay's ChatGPT CIMD behavior.
+
+Forward `/mcp`, `/.well-known/oauth-protected-resource` (including its `/mcp` variant), `/.well-known/oauth-authorization-server`, `/.idp/auth`, `/.idp/token`, `/.idp/revoke`, and `/.auth/oidc/callback` to the same service. Connect ChatGPT using OAuth and Client ID Metadata Document with default scopes empty. Existing direct Bearer clients and the Passkey administration origin are unchanged.
+
+Grant digests are persisted in the same PostgreSQL database. Access tokens last up to one hour and refresh families expire after 30 days. Refresh rotates the credentials; refresh-token replay revokes the grant. Each event subscription remains bound to its grant family and current OAuth configuration, and delivery stops when it is expired or revoked. Verify with a controlled fresh email after enabling its notification folder.
 
 `/healthz` returns 204 when the HTTP listener responds. `/readyz` also checks PostgreSQL. Neither endpoint depends on availability of mail providers or webhook receivers.
