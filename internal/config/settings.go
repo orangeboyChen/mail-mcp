@@ -1,64 +1,93 @@
 package config
 
 import (
-	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
-// Settings stores deployment controls that can be changed in the console.
-type Settings struct {
-	Events           bool   `json:"events"`
-	Metrics          bool   `json:"metrics"`
-	Polling          bool   `json:"polling"`
-	Source           string `json:"source"`
-	LogLevel         string `json:"log_level"`
-	CallbackCIDRs    string `json:"callback_cidrs"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	HeartbeatSeconds int    `json:"heartbeat_seconds"`
-	PollSeconds      int    `json:"poll_seconds"`
-	Connections      int    `json:"connections"`
-	Watchers         int    `json:"watchers"`
-	DBConnections    int    `json:"db_connections"`
-}
-
-func DefaultSettings() Settings {
-	return Settings{Events: true, Source: "auto", LogLevel: "info",
-		TimeoutSeconds: 15, HeartbeatSeconds: 240, PollSeconds: 60,
-		Connections: 8, Watchers: 8, DBConnections: 12}
-}
-
-func (s Settings) CallbackPolicy() (webhook.Policy, error) {
-	return webhook.ParsePolicy(s.CallbackCIDRs)
-}
-
-func (s Settings) Validate() error {
-	switch s.Source {
+func (c *Config) loadStartupSettings() error {
+	c.Source = envDefault("MAIL_MCP_EVENT_SOURCE", "auto")
+	switch c.Source {
 	case "auto", "imap-idle", "eas":
 	default:
-		return errors.New("event source must be auto, imap-idle, or eas")
+		return fmt.Errorf("MAIL_MCP_EVENT_SOURCE must be auto, imap-idle, or eas")
 	}
-	switch s.LogLevel {
-	case "debug", "info", "warn", "error":
+
+	switch envDefault("MAIL_MCP_LOG_LEVEL", "info") {
+	case "debug":
+		c.LogLevel = slog.LevelDebug
+	case "info":
+		c.LogLevel = slog.LevelInfo
+	case "warn":
+		c.LogLevel = slog.LevelWarn
+	case "error":
+		c.LogLevel = slog.LevelError
 	default:
-		return errors.New("log level must be debug, info, warn, or error")
+		return fmt.Errorf("MAIL_MCP_LOG_LEVEL must be debug, info, warn, or error")
 	}
-	for _, value := range []struct {
-		name            string
-		value, min, max int
+
+	for _, setting := range []struct {
+		name   string
+		target *bool
 	}{
-		{"network timeout in seconds", s.TimeoutSeconds, 1, 120},
-		{"push heartbeat in seconds", s.HeartbeatSeconds, 10, 1200},
-		{"poll interval in seconds", s.PollSeconds, 10, 3600},
-		{"mail connections", s.Connections, 1, 64},
-		{"folder watchers", s.Watchers, 1, 64},
-		{"database connections", s.DBConnections, 4, 100},
+		{"MAIL_MCP_POLLING_FALLBACK", &c.Polling},
+		{"MAIL_MCP_METRICS", &c.Metrics},
 	} {
-		if value.value < value.min || value.value > value.max {
-			return fmt.Errorf("%s must be between %d and %d", value.name, value.min, value.max)
+		value, err := strconv.ParseBool(envDefault(setting.name, "false"))
+		if err != nil {
+			return fmt.Errorf("%s must be a boolean", setting.name)
 		}
+		*setting.target = value
 	}
-	_, err := s.CallbackPolicy()
-	return err
+
+	for _, setting := range []struct {
+		name, fallback string
+		min, max       time.Duration
+		target         *time.Duration
+	}{
+		{"MAIL_MCP_TIMEOUT", "15s", time.Second, 2 * time.Minute, &c.Timeout},
+		{"MAIL_MCP_HEARTBEAT", "4m", 10 * time.Second, 20 * time.Minute, &c.Heartbeat},
+		{"MAIL_MCP_POLL_INTERVAL", "1m", 10 * time.Second, time.Hour, &c.PollInterval},
+	} {
+		value, err := time.ParseDuration(envDefault(setting.name, setting.fallback))
+		if err != nil || value < setting.min || value > setting.max {
+			return fmt.Errorf("%s must be a duration between %s and %s", setting.name, setting.min, setting.max)
+		}
+		*setting.target = value
+	}
+
+	for _, setting := range []struct {
+		name               string
+		fallback, min, max int
+		target             *int
+	}{
+		{"MAIL_MCP_CONNECTIONS", 8, 1, 64, &c.Connections},
+		{"MAIL_MCP_WATCHERS", 8, 1, 64, &c.Watchers},
+		{"MAIL_MCP_DB_CONNECTIONS", 12, 4, 100, &c.DBConnections},
+	} {
+		value, err := strconv.Atoi(envDefault(setting.name, strconv.Itoa(setting.fallback)))
+		if err != nil || value < setting.min || value > setting.max {
+			return fmt.Errorf("%s must be an integer between %d and %d", setting.name, setting.min, setting.max)
+		}
+		*setting.target = value
+	}
+
+	policy, err := webhook.ParsePolicy(os.Getenv("MCP_EVENTS_ALLOWED_CIDRS"))
+	if err != nil {
+		return fmt.Errorf("MCP_EVENTS_ALLOWED_CIDRS: %w", err)
+	}
+	c.CallbackPolicy = policy
+	return nil
+}
+
+func envDefault(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
 }

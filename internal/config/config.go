@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net"
 	"net/mail"
 	"net/url"
@@ -13,17 +14,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 type Config struct {
-	DatabaseURL           string
-	AdminOrigin           string
-	BearerToken           string
-	EventKey, ProviderKey []byte
+	DatabaseURL, AdminOrigin, BearerToken string
+	EventKey, ProviderKey                 []byte
+	Source                                string
+	LogLevel                              slog.Level
+	Polling, Metrics                      bool
+	Timeout, Heartbeat, PollInterval      time.Duration
+	Connections, Watchers, DBConnections  int
+	CallbackPolicy                        webhook.Policy
 }
 
 const (
@@ -79,7 +86,8 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	return c, nil
+	err = c.loadStartupSettings()
+	return c, err
 }
 
 func validPrincipal(s string) bool {

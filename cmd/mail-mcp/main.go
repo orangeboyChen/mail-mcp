@@ -85,27 +85,12 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	store, err := postgres.Open(startup, cfg.DatabaseURL, config.DefaultSettings().DBConnections, cfg.EventKey)
+	store, err := postgres.Open(startup, cfg.DatabaseURL, cfg.DBConnections, cfg.EventKey)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	revision, err := store.Settings(startup)
-	if err != nil {
-		return errors.New("could not load service settings")
-	}
-	settings := revision.Settings
-	policy, err := settings.CallbackPolicy()
-	if err != nil {
-		return err
-	}
-	store.SetPoolLimit(settings.DBConnections)
-	timeout := time.Duration(settings.TimeoutSeconds) * time.Second
-	heartbeat := time.Duration(settings.HeartbeatSeconds) * time.Second
-	interval := time.Duration(settings.PollSeconds) * time.Second
-	var level slog.Level
-	_ = level.UnmarshalText([]byte(settings.LogLevel))
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	if setup {
 		token, err := admin.SetupToken(ctx, store)
 		if err != nil {
@@ -118,15 +103,15 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	if err != nil {
 		return err
 	}
-	imap := imapmail.New(timeout, heartbeat, config.MaxMessage, config.MaxPart, settings.Connections, settings.Watchers)
+	imap := imapmail.New(cfg.Timeout, cfg.Heartbeat, config.MaxMessage, config.MaxPart, cfg.Connections, cfg.Watchers)
 	defer imap.Close()
-	smtp := smtpmail.New(timeout, settings.Connections)
+	smtp := smtpmail.New(cfg.Timeout, cfg.Connections)
 	vault, err := postgres.NewProviderVault(store, cfg.ProviderKey)
 	if err != nil {
 		return err
 	}
 	vault.Managed = true
-	mailOAuth := mailauth.New(vault, timeout)
+	mailOAuth := mailauth.New(vault, cfg.Timeout)
 	imap.Tokens, smtp.Tokens = mailOAuth, mailOAuth
 	if authorize != "" {
 		rec, err := directory.Get(ctx, store.DB, authorize, false)
@@ -151,9 +136,9 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 		id := mcpauth.Identity{Principal: mcpauth.DirectPrincipal}
 		return mcpServer.Run(mcpauth.WithIdentity(ctx, id), &mcp.StdioTransport{})
 	}
-	event := &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(timeout, heartbeat),
-		Strategy: settings.Source, Polling: settings.Polling, PollInterval: interval, MaxWatchers: settings.Watchers,
-		Client: webhook.New(policy, min(timeout, 10*time.Second), nil), Log: log}
+	event := &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(cfg.Timeout, cfg.Heartbeat),
+		Strategy: cfg.Source, Polling: cfg.Polling, PollInterval: cfg.PollInterval, MaxWatchers: cfg.Watchers,
+		Client: webhook.New(cfg.CallbackPolicy, min(cfg.Timeout, 10*time.Second), nil), Log: log}
 	grant := mcpauth.DirectGrant(cfg.BearerToken)
 	auth := mcpauth.Auth(func(ctx context.Context, id mcpauth.Identity) (bool, error) {
 		if grant == "" || !mcpauth.CredentialEqual(grant, id.Grant) {
@@ -173,7 +158,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	if settings.Metrics {
+	if cfg.Metrics {
 		mux.Handle("GET /metrics", auth.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			check, stop := context.WithTimeout(r.Context(), 2*time.Second)
 			defer stop()
