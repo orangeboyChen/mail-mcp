@@ -203,8 +203,20 @@ func TestConfirmedMIMEParts(t *testing.T) {
 		_, err = ParseContent(raw, Message{}, 1, 2)
 		g.Expect(err).To(MatchError(ErrTooLarge))
 	}
-	for _, wanted := range []int{AttachmentsOnly, 1} {
-		out, err := ParseContent([]byte(start+plain+next+file+"\r\n--b-"), Message{}, wanted, 4)
+	unconfirmed := []byte(start + plain + next + file + "\r\n--b-")
+	list, err := ParseContent(unconfirmed, Message{}, AttachmentsOnly, 4)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(list.MIMEIncomplete).To(BeTrue())
+	g.Expect(list.Attachments).To(Equal([]Attachment{}))
+	for _, wanted := range []int{1, 2} {
+		out, err := ParseContent(unconfirmed, Message{}, wanted, 4)
+		g.Expect(err).To(MatchError("invalid MIME part (walk: unexpected end)"))
+		g.Expect(out).To(Equal(Content{}))
+	}
+	// A first opening delimiter, a boundary lookalike or an empty nested
+	// container cannot establish a complete leaf.
+	for _, raw := range []string{start + plain, start + plain + "\r\n--bogus\r\n", start + "Content-Type: multipart/mixed; boundary=c\r\n\r\n--c--\r\n\r\n"} {
+		out, err := ParseContent([]byte(raw), Message{}, AttachmentsOnly, 4)
 		g.Expect(err).To(MatchError("invalid MIME part (walk: unexpected end)"))
 		g.Expect(out).To(Equal(Content{}))
 	}

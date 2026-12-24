@@ -61,7 +61,9 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 	part := 0
 	var bodyErr error
 	var confirmed Content
+	var visitedLeaf, confirmedLeaf bool
 	visit := func(p *message.Entity, decodeErr error) error {
+		visitedLeaf = true
 		typ, _, _ := p.Header.ContentType()
 		unknown := message.IsUnknownEncoding(decodeErr) || unsupportedEncoding(&p.Header)
 		disp, _, _ := p.Header.ContentDisposition()
@@ -122,10 +124,13 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 		return nil
 	}
 	// Strings and Data are immutable here and Attachments is append-only.
-	err = walkMIME(root, err, 0, visit, func() { confirmed = out })
+	err = walkMIME(root, err, 0, visit, func() {
+		confirmed = out
+		confirmedLeaf = visitedLeaf
+	})
 	if err != nil {
 		err = safePartError(err)
-		if err != errUnexpectedEnd {
+		if err != errUnexpectedEnd || !confirmedLeaf {
 			return Content{}, err
 		}
 		// Never expose the last unconfirmed leaf, even if it decoded cleanly.
@@ -133,7 +138,9 @@ func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content,
 			if confirmed.Text == "" && confirmed.HTML == "" {
 				return Content{}, err
 			}
-		} else if len(confirmed.Attachments) == 0 {
+		} else if wanted != AttachmentsOnly && len(confirmed.Attachments) == 0 {
+			// A list may be empty in the confirmed prefix. A download
+			// must always identify a confirmed attachment.
 			return Content{}, err
 		}
 		confirmed.MIMEIncomplete = true

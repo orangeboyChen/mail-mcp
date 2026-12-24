@@ -1294,12 +1294,16 @@ func TestIncompleteMIMEOverMCP(t *testing.T) {
 	const tail = "Content-Disposition: attachment; filename=tail.bin\r\n\r\nunfinished"
 	const nested = "Content-Type: multipart/related; boundary=c\r\n\r\n--c\r\n"
 	const end = "\r\n--b--"
+	const emptyTail = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" +
+		"Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+c2FmZTwvcD4=\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\n"
 	store := db(t)
 	for _, tc := range []struct {
 		name, raw string
 		limit     int64
 		failure   string
 	}{
+		{"empty text tail", emptyTail, 1 << 20, ""},
 		{"missing close", prefix + tail, 1 << 20, ""},
 		{"nested missing close", prefix + nested + tail + end, 1 << 20, ""},
 		{"short literal", prefix + tail + end, int64(len(prefix + tail)), "fetch: size mismatch"},
@@ -1331,6 +1335,25 @@ func TestIncompleteMIMEOverMCP(t *testing.T) {
 					g.Expect(result).To(ContainSubstring(tc.failure), name)
 					g.Expect(result).NotTo(ContainSubstring("Readable"))
 					g.Expect(result).NotTo(ContainSubstring("safe.bin"))
+					continue
+				}
+				if tc.raw == emptyTail {
+					if name == "download_attachment" {
+						g.Expect(result).To(ContainSubstring("invalid MIME part (walk: unexpected end)"))
+						continue
+					}
+					var reply struct {
+						Data mail.Content `json:"structuredContent"`
+					}
+					g.Expect(json.Unmarshal(resp["result"], &reply)).To(Succeed())
+					g.Expect(reply.Data.MIMEIncomplete).To(BeTrue(), name)
+					g.Expect(reply.Data.Attachments).To(Equal([]mail.Attachment{}), name)
+					g.Expect(reply.Data.Text).To(BeEmpty())
+					if name == "read_message" {
+						g.Expect(reply.Data.HTML).To(Equal("<p>safe</p>"))
+					} else {
+						g.Expect(reply.Data.HTML).To(BeEmpty())
+					}
 					continue
 				}
 				g.Expect(result).To(ContainSubstring(`"mime_incomplete":true`), name)
