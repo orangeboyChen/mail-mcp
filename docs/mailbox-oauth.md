@@ -13,7 +13,7 @@ The administration console can connect managed mailboxes directly. Register its 
 
 1. Add the mailbox and its provider OAuth client in the Passkey console. Run the CLI against the same `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY` as the service.
 2. Run `go run ./cmd/mail-mcp -authorize personal-gmail`, or use the built binary with the same arguments. Substitute the account's configured ID.
-3. Open the printed URL in a browser on that machine and choose the configured mailbox. The CLI uses a loopback callback at `localhost:53682`, verifies state and PKCE, and checks IMAP XOAUTH2 against the configured mailbox before saving the grant. A remote operator host can use an SSH local port forward to its loopback port.
+3. Open the printed URL in a browser on that machine and choose the configured mailbox. The CLI uses a loopback callback at `localhost:53682`, verifies state and PKCE, and checks IMAP XOAUTH2 against the configured mailbox before saving the grant.
 4. Repeat for the Microsoft mailbox. Use `list_accounts` to verify that the same MCP deployment exposes both accounts to the appropriate principal, and use `check_connectivity` for each.
 
 Provider grants use independent encrypted records in the same PostgreSQL pool as other durable state. A database transaction serializes refresh per mailbox across replicas. Outlook SMTP uses verified TLS after STARTTLS; Gmail uses implicit TLS by default. The provider grants survive backend restarts. To revoke a grant, disconnect the registered app through the provider. An expired or revoked grant can be replaced by rerunning the operator command. Reauthorize after changing the mailbox identity, OAuth application, or Outlook send scope.

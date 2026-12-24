@@ -14,7 +14,7 @@ An MCP client with bearer support can subscribe to `email.received` over the sam
 
 | Observation | Check |
 | --- | --- |
-| HTTP 401 | Supply the configured bearer token and make sure any reverse proxy preserves the Authorization header. |
+| HTTP 401 | Send the configured bearer token in the `Authorization` header. |
 | Discovery returns tools but no events | Check **Settings → Enable email events**, the matched account principal and grant, and the `method=server/discover` log. Inspector tool discovery alone cannot verify event negotiation. |
 | `-32015` | Inspect `error.data.reason`, `error.data.detail`, and the verification log. `address_blocked` identifies a disallowed resolved address. `dns_error`, `tls_error`, `timeout`, `http_error`, `redirect`, and `challenge_failed` identify subsequent failure stages. |
 | Subscription returns `watcher_capacity` | The requested account and folder scope exceeds the available watcher slots. Narrow the event filter or raise **Settings → Advanced settings → Folder watchers** and restart all replicas. The server rejects the subscription change as a unit. |

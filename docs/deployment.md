@@ -1,6 +1,6 @@
 # Deployment
 
-Mail MCP runs as one service with a separate Passkey console and shared PostgreSQL. Pick the browser-facing origin before enrolling the administrator. For an HTTPS deployment, set `MAIL_MCP_ADMIN_ORIGIN=https://mail-admin.example.com` and open `https://mail-admin.example.com/admin/`. The same origin sets the browser security checks and provider OAuth callback URL.
+Mail MCP runs as one service with a separate Passkey console and shared PostgreSQL. Before enrolling the administrator, set `MAIL_MCP_ADMIN_ORIGIN` to the HTTPS origin your browser uses for the console, such as `https://mail-admin.example.com`. The configured origin is used for Passkey verification and the provider OAuth callback URL.
 
 ## Docker Compose
 
