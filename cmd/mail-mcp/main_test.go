@@ -25,6 +25,7 @@ func configure(t *testing.T) {
 	t.Helper()
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
 	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
+	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 }
 
@@ -48,15 +49,15 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			configure(t)
 			t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
 			const bearer = "synthetic-test-bearer-0000000000000"
-			var configuredStore *postgres.Store
+			const former = "synthetic-former-token-000000000"
+			cfg, err := config.Load()
+			g.Expect(err).NotTo(HaveOccurred())
+			store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
+			g.Expect(err).NotTo(HaveOccurred())
+			defer store.Close()
+			g.Expect(store.SetTokenGrant(t.Context(), mcpauth.DirectGrant(former))).To(Succeed())
 			if authenticated {
-				cfg, err := config.Load()
-				g.Expect(err).NotTo(HaveOccurred())
-				store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
-				g.Expect(err).NotTo(HaveOccurred())
-				defer store.Close()
-				configuredStore = store
-				g.Expect(store.SetTokenGrant(t.Context(), mcpauth.DirectGrant(bearer))).To(Succeed())
+				t.Setenv("MAIL_MCP_BEARER_TOKEN", bearer)
 				settings, err := store.Settings(t.Context())
 				g.Expect(err).NotTo(HaveOccurred())
 				settings.Settings.Metrics = true
@@ -90,6 +91,7 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			g.Eventually(func() int { return get(host, "/healthz", "") }).WithTimeout(5 * time.Second).Should(Equal(204))
 			g.Expect(get(host, "/readyz", "")).To(Equal(204))
 			g.Expect(get(host, "/mcp", "")).To(Equal(401))
+			g.Expect(get(host, "/mcp", former)).To(Equal(401))
 			g.Expect(get(host, "/admin/api/session", "")).To(Equal(200))
 			g.Expect(get(addr, "/admin/api/session", "")).To(Equal(403))
 			g.Expect(get(host, "/admin/api/settings", "")).To(Equal(401))
@@ -97,14 +99,16 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 				g.Expect(get(host, "/metrics", "")).To(Equal(401))
 				g.Expect(get(host, "/metrics", bearer)).To(Equal(200))
 				g.Expect(get(host, "/admin/api/settings", bearer)).To(Equal(401))
-				const rotated = "synthetic-rotated-test-token-000000"
-				g.Expect(configuredStore.SetTokenGrant(ctx, mcpauth.DirectGrant(rotated))).To(Succeed())
-				g.Expect(get(host, "/metrics", bearer)).To(Equal(401))
-				g.Expect(get(host, "/metrics", rotated)).To(Equal(200))
-				g.Expect(configuredStore.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_outbox", "unavailable_outbox")).To(Succeed())
-				g.Expect(get(host, "/metrics", rotated)).To(Equal(503))
+				g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_outbox", "unavailable_outbox")).To(Succeed())
+				g.Expect(get(host, "/metrics", bearer)).To(Equal(503))
+				g.Expect(store.DB.WithContext(ctx).Migrator().RenameTable("mail_mcp_access_token", "unavailable_access_token")).To(Succeed())
+				g.Expect(get(host, "/mcp", bearer)).To(Equal(503))
 			} else {
 				g.Expect(get(host, "/metrics", "")).To(Equal(404))
+				g.Expect(get(host, "/mcp", bearer)).To(Equal(401))
+				active, err := store.Active(ctx, mcpauth.Identity{Principal: mcpauth.DirectPrincipal, Grant: mcpauth.DirectGrant(former)})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(active).To(BeFalse())
 			}
 			cancel()
 			g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
@@ -284,4 +288,57 @@ func TestHTTPSConsoleOriginFromEnvironment(t *testing.T) {
 
 	cancel()
 	g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
+}
+
+func TestEnvironmentBearerRotationAcrossReplicas(t *testing.T) {
+	g := NewWithT(t)
+	configure(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
+	const first = "synthetic-test-bearer-0000000000000"
+	const second = "synthetic-test-bearer-0000000000001"
+	ctx := t.Context()
+	client := &http.Client{Timeout: time.Second}
+	start := func(token string) string {
+		t.Setenv("MAIL_MCP_BEARER_TOKEN", token)
+		addr := address(t)
+		child, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- run(child, false, "", false, addr) }()
+		t.Cleanup(func() {
+			stop()
+			g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
+		})
+		url := "http://" + addr
+		g.Eventually(func() int {
+			resp, err := client.Get(url + "/readyz")
+			if err != nil {
+				return 0
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode
+		}).WithTimeout(5 * time.Second).Should(Equal(204))
+		return url
+	}
+	discover := func(url, token string) int {
+		request := []byte(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/mcp", bytes.NewReader(request))
+		g.Expect(err).NotTo(HaveOccurred())
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", "server/discover")
+		resp, err := client.Do(req)
+		g.Expect(err).NotTo(HaveOccurred())
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	old := start(first)
+	g.Expect(discover(old, first)).To(Equal(200))
+	current := start(second)
+	g.Expect(discover(current, second)).To(Equal(200))
+	g.Expect(discover(current, first)).To(Equal(401))
+	g.Expect(discover(old, first)).To(Equal(401))
+	g.Expect(discover(old, second)).To(Equal(401))
 }

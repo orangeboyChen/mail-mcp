@@ -99,7 +99,6 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	if err != nil {
 		return err
 	}
-	cancel()
 	store.SetPoolLimit(settings.DBConnections)
 	timeout := time.Duration(settings.TimeoutSeconds) * time.Second
 	heartbeat := time.Duration(settings.HeartbeatSeconds) * time.Second
@@ -155,7 +154,13 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	event := &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(timeout, heartbeat),
 		Strategy: settings.Source, Polling: settings.Polling, PollInterval: interval, MaxWatchers: settings.Watchers,
 		Client: webhook.New(policy, min(timeout, 10*time.Second), nil), Log: log}
-	auth := mcpauth.Auth(store.Active)
+	grant := mcpauth.DirectGrant(cfg.BearerToken)
+	auth := mcpauth.Auth(func(ctx context.Context, id mcpauth.Identity) (bool, error) {
+		if grant == "" || !mcpauth.CredentialEqual(grant, id.Grant) {
+			return false, nil
+		}
+		return store.Active(ctx, id)
+	})
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", transport.HTTP(mcpServer, event, auth, log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -196,6 +201,16 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	adminHandler := console.Handler()
 	mux.Handle("/admin/", adminHandler)
 	mux.Handle("GET /{$}", adminHandler)
+
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err := store.SetTokenGrant(startup, grant); err != nil {
+		return errors.New("could not activate MAIL_MCP_BEARER_TOKEN")
+	}
+	cancel()
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	workers := make(chan struct{})
@@ -204,20 +219,20 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 		event.Run(runCtx)
 	}()
 	log.Info("MCP service started")
-	err = serve(ctx, httpServer(address, mux))
+	err = serve(ctx, httpServer(mux), listener)
 	stop()
 	<-workers
 	return err
 }
 
-func httpServer(address string, handler http.Handler) *http.Server {
-	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
+func httpServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 }
 
-func serve(ctx context.Context, server *http.Server) error {
+func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
 	result := make(chan error, 1)
-	go func() { result <- server.ListenAndServe() }()
+	go func() { result <- server.Serve(listener) }()
 	select {
 	case err := <-result:
 		if errors.Is(err, http.ErrServerClosed) {

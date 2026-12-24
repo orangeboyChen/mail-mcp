@@ -82,8 +82,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/logout", s.logout)
 	mux.HandleFunc("GET /admin/api/settings", s.signedIn(s.settings))
 	mux.HandleFunc("PUT /admin/api/settings", s.signedIn(s.saveSettings))
-	mux.HandleFunc("POST /admin/api/settings/token", s.signedIn(s.generateToken))
-	mux.HandleFunc("DELETE /admin/api/settings/token", s.signedIn(s.revokeToken))
 	mux.HandleFunc("GET /admin/api/mailboxes", s.signedIn(s.listMailboxes))
 	mux.HandleFunc("POST /admin/api/mailboxes", s.signedIn(s.createMailbox))
 	mux.HandleFunc("GET /admin/api/mailboxes/{id}/folders", s.signedIn(s.listFolders))

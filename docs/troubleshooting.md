@@ -6,7 +6,7 @@ Run the PostgreSQL-backed Go suite in the README. `TestMailEventsEndToEnd` exerc
 
 ## Live ChatGPT acceptance
 
-Use an authorized bearer token and a public HTTPS MCP endpoint. Generate an MCP token in the console and run `scripts/diagnose-mcp.py https://mail.example.com/mcp`. Enter the token when prompted or supply a private file using `--token-file`. The script verifies anonymous rejection, both discovery methods, event and tool schemas, and available read tools.
+Use an authorized bearer token and a public HTTPS MCP endpoint. Set `MAIL_MCP_BEARER_TOKEN` and run `scripts/diagnose-mcp.py https://mail.example.com/mcp`. Enter the token when prompted or supply a private file using `--token-file`. The script verifies anonymous rejection, both discovery methods, event and tool schemas, and available read tools.
 
 An MCP client with bearer support can subscribe to `email.received` over the same authenticated endpoint. For an authorized live test, wait for an independently arriving email and check the watcher, durable outbox, signed callback, and read tool. Confirm filtering, restart catch-up, and unsubscribe. A ChatGPT environment that requires OAuth discovery needs a compatible deployment integration before this can be tested from ChatGPT.
 
