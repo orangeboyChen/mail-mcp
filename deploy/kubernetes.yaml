@@ -1,5 +1,4 @@
 # Provision PostgreSQL and mail-mcp-settings before applying.
-# Set MAIL_MCP_ADMIN_ORIGIN in the Secret to the HTTPS console origin.
 # Replace the image with your pinned Mail MCP digest.
 apiVersion: v1
 kind: Service
@@ -12,19 +11,6 @@ spec:
     - name: mcp
       port: 8081
       targetPort: mcp
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: mail-mcp-admin
-spec:
-  type: ClusterIP
-  selector:
-    app: mail-mcp
-  ports:
-    - name: admin
-      port: 8082
-      targetPort: admin
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -53,12 +39,10 @@ spec:
           ports:
             - name: mcp
               containerPort: 8081
-            - name: admin
-              containerPort: 8082
           envFrom:
             - secretRef:
                 name: mail-mcp-settings
-          args: ["-container", "-container-admin"]
+          args: ["-container"]
           readinessProbe:
             exec:
               command: [/mail-mcp, -probe, readyz]
