@@ -492,7 +492,7 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	g.Expect(list["junk_folders"]).To(Equal([]string{"Quarantine", "垃圾邮件"}))
 	check.err = mail.ErrOAuthRequired
 	b.send("GET", path+"/folders", nil, 409)
-	check.err = &imapmail.Failure{Phase: "authenticate", Reason: "authentication_rejected", Status: "NO", Code: "AUTHENTICATIONFAILED"}
+	check.err = &imapmail.Failure{Phase: "authenticate", Reason: "authentication_rejected", AuthMethod: "AUTHENTICATE PLAIN", Status: "NO", Code: "AUTHENTICATIONFAILED"}
 	rejected := b.send("GET", path+"/folders", nil, 502)
 	requestID := rejected.Header().Get("X-Request-Id")
 	g.Expect(requestID).NotTo(BeEmpty())
@@ -500,7 +500,7 @@ func TestGeneratedMailboxIDAndFolderSelection(t *testing.T) {
 	g.Expect(rejected.Body.String()).To(ContainSubstring(requestID))
 	g.Expect(logs.String()).To(And(ContainSubstring(requestID), ContainSubstring(a.ID),
 		ContainSubstring(`"operation":"sync_folders"`), ContainSubstring(`"phase":"authenticate"`),
-		ContainSubstring(`"imap_code":"AUTHENTICATIONFAILED"`)))
+		ContainSubstring(`"imap_code":"AUTHENTICATIONFAILED"`), ContainSubstring(`"imap_auth_method":"AUTHENTICATE PLAIN"`)))
 	check.err = errors.New("unsanitized provider text with sensitive credential")
 	probe := b.send("POST", path+"/check", map[string]any{}, 502)
 	g.Expect(probe.Body.String()).NotTo(ContainSubstring("sensitive credential"))

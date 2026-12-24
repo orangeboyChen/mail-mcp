@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,6 +22,19 @@ import (
 )
 
 func TestQQFolderListingIdentifiesClientAndClassifiesLoginRejection(t *testing.T) {
+	t.Run("legacy login", func(t *testing.T) {
+		testQQAuthentication(t, "IMAP4rev1 ID", "LOGIN")
+	})
+	t.Run("plain authentication", func(t *testing.T) {
+		testQQAuthentication(t, "IMAP4rev1 ID AUTH=PLAIN AUTH=LOGIN", "AUTHENTICATE PLAIN")
+	})
+	t.Run("plain authentication with initial response", func(t *testing.T) {
+		testQQAuthentication(t, "IMAP4rev1 ID AUTH=PLAIN SASL-IR", "AUTHENTICATE PLAIN")
+	})
+}
+
+func testQQAuthentication(t *testing.T, caps, method string) {
+	t.Helper()
 	g := NewWithT(t)
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
 	cert := fixture.TLS.Certificates[0]
@@ -30,7 +44,7 @@ func TestQQFolderListingIdentifiesClientAndClassifiesLoginRejection(t *testing.T
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	g.Expect(err).NotTo(HaveOccurred())
 	var identified atomic.Int64
-	var sessions atomic.Int64
+	var sessions, attempts atomic.Int64
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -40,7 +54,8 @@ func TestQQFolderListingIdentifiesClientAndClassifiesLoginRejection(t *testing.T
 				return
 			}
 			_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
-			runQQFixture(conn, sessions.Add(1) > 1, &identified)
+			sessions.Add(1)
+			runQQFixture(conn, caps, &identified, &attempts)
 		}
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-done })
@@ -61,15 +76,17 @@ func TestQQFolderListingIdentifiesClientAndClassifiesLoginRejection(t *testing.T
 	g.Expect(err).To(BeAssignableToTypeOf(failure))
 	failure = err.(*imapmail.Failure)
 	g.Expect(failure.Phase).To(Equal("authenticate"))
+	g.Expect(failure.AuthMethod).To(Equal(method))
 	g.Expect(failure.Code).To(Equal(imap.ResponseCodeAuthenticationFailed))
 	g.Expect(err.Error()).NotTo(ContainSubstring("provider echoed raw text"))
 	g.Expect(identified.Load()).To(Equal(int64(2)))
+	g.Expect(attempts.Load()).To(Equal(int64(2)))
+	g.Expect(sessions.Load()).To(Equal(int64(2)))
 }
 
-func runQQFixture(conn net.Conn, rejectLogin bool, identified *atomic.Int64) {
+func runQQFixture(conn net.Conn, caps string, identified, attempts *atomic.Int64) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)
-	const caps = "IMAP4rev1 ID"
 	_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY %s] fixture ready\r\n", caps)
 	identifiedSession := false
 	for scanner.Scan() {
@@ -87,11 +104,12 @@ func runQQFixture(conn net.Conn, rejectLogin bool, identified *atomic.Int64) {
 				identified.Add(1)
 			}
 			_, _ = fmt.Fprintf(conn, "* ID NIL\r\n%s OK ID\r\n", tag)
-		case "LOGIN":
-			if !identifiedSession || rejectLogin {
-				_, _ = fmt.Fprintf(conn, "%s NO [AUTHENTICATIONFAILED] provider echoed raw text\r\n", tag)
+		case "LOGIN", "AUTHENTICATE":
+			attempts.Add(1)
+			if identifiedSession && qqFixtureCredentials(conn, scanner, caps, fields) {
+				_, _ = fmt.Fprintf(conn, "%s OK authenticated\r\n", tag)
 			} else {
-				_, _ = fmt.Fprintf(conn, "%s OK LOGIN\r\n", tag)
+				_, _ = fmt.Fprintf(conn, "%s NO [AUTHENTICATIONFAILED] provider echoed raw text\r\n", tag)
 			}
 		case "LIST":
 			_, _ = fmt.Fprintf(conn, "* LIST () \"/\" INBOX\r\n%s OK LIST\r\n", tag)
@@ -99,6 +117,22 @@ func runQQFixture(conn net.Conn, rejectLogin bool, identified *atomic.Int64) {
 			_, _ = fmt.Fprintf(conn, "%s BAD unexpected command\r\n", tag)
 		}
 	}
+}
+
+func qqFixtureCredentials(conn net.Conn, scanner *bufio.Scanner, caps string, fields []string) bool {
+	if !strings.Contains(caps, "AUTH=PLAIN") {
+		return len(fields) == 4 && fields[1] == "LOGIN" &&
+			fields[2] == `"fixture"` && fields[3] == `"synthetic-authorization-code"`
+	}
+	if len(fields) < 3 || fields[1] != "AUTHENTICATE" || fields[2] != "PLAIN" {
+		return false
+	}
+	expected := base64.StdEncoding.EncodeToString([]byte("\x00fixture\x00synthetic-authorization-code"))
+	if strings.Contains(caps, "SASL-IR") {
+		return len(fields) == 4 && fields[3] == expected
+	}
+	_, _ = fmt.Fprint(conn, "+ \r\n")
+	return len(fields) == 3 && scanner.Scan() && scanner.Text() == expected
 }
 
 type legacyFolderList struct {

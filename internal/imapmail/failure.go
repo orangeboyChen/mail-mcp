@@ -14,6 +14,7 @@ import (
 // Failure exposes protocol stages and safe error categories without retaining server text.
 type Failure struct {
 	Phase, Reason string
+	AuthMethod    string
 	Status        imap.StatusResponseType
 	Code          imap.ResponseCode
 }
