@@ -26,7 +26,7 @@ An MCP client with bearer support can subscribe to `email.received` over the sam
 
 ## Aliyun and NetEase capability checks
 
-Public pre-login CAPABILITY over verified TLS advertised IDLE at `imap.qiye.aliyun.com`. The public `imap.163.com` and `imap.126.com` endpoints omitted IDLE in that check. The three endpoints accepted pre-login client identification. For live verification, use an authorized test mailbox, test the connection and sync folders in the console, then subscribe to `email.received` and observe an independently arriving message. Check Aliyun delivery before the IDLE heartbeat and NetEase delivery across a polling interval. Authenticated provider behavior remains pending this test.
+Public pre-login CAPABILITY over verified TLS advertised IDLE at `imap.qiye.aliyun.com`. The public `imap.163.com` and `imap.126.com` endpoints omitted IDLE in that check. The three endpoints accepted pre-login client identification and returned an ID field list. Mail MCP keeps the tagged command result and ignores the unused field list to work around the go-imap pre-login ID parser. For live verification, use an authorized test mailbox, test the connection and sync folders in the console, then subscribe to `email.received` and observe an independently arriving message. Check Aliyun delivery before the IDLE heartbeat and NetEase delivery across a polling interval. Authenticated provider behavior remains pending this test.
 
 ## Gmail and Outlook.com capability checks
 

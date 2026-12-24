@@ -118,7 +118,15 @@ func runPasswordFixture(conn net.Conn, provider, caps string, identified, attemp
 			if identifiedSession {
 				identified.Add(1)
 			}
-			_, _ = fmt.Fprintf(conn, "* ID NIL\r\n%s OK ID\r\n", tag)
+			switch provider {
+			case mail.ProviderQiye:
+				_, _ = fmt.Fprint(conn, `* ID ("name" "AliyunImap" "vendor" "Aliyun, Inc." "url" "http://www.aliyun.com")`+"\r\n")
+			case mail.Provider163, mail.Provider126:
+				_, _ = fmt.Fprint(conn, `* ID ("name" "Coremail Imap" "vendor" "Mailtech" "TransID" "synthetic")`+"\r\n")
+			default:
+				_, _ = fmt.Fprint(conn, "* ID NIL\r\n")
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK ID\r\n", tag)
 		case "LOGIN", "AUTHENTICATE":
 			attempts.Add(1)
 			if identifiedSession && passwordFixtureCredentials(conn, scanner, caps, fields) {

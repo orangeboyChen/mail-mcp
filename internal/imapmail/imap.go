@@ -1,6 +1,7 @@
 package imapmail
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -107,7 +108,14 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 	}
 	stopSetup := context.AfterFunc(setup, func() { _ = conn.Close() })
 	defer stopSetup()
-	client := imapclient.New(conn, &imapclient.Options{
+	var clientConn net.Conn = conn
+	var identification *idResponseConn
+	switch account.Provider {
+	case mail.ProviderQQ, mail.ProviderQiye, mail.Provider163, mail.Provider126:
+		identification = &idResponseConn{Conn: conn, reader: bufio.NewReader(conn)}
+		clientConn = identification
+	}
+	client := imapclient.New(clientConn, &imapclient.Options{
 		WordDecoder: &mime.WordDecoder{CharsetReader: message.CharsetReader},
 		UnilateralDataHandler: &imapclient.UnilateralDataHandler{Mailbox: func(data *imapclient.UnilateralDataMailbox) {
 			if changes != nil && data.NumMessages != nil {
@@ -124,16 +132,15 @@ func (a *Adapter) login(ctx context.Context, account mail.Account, token mail.Ac
 		return connection{}, failed(setup, "greeting", err)
 	}
 	var passwordCaps imap.CapSet
-	switch account.Provider {
-	case mail.ProviderQQ, mail.ProviderQiye, mail.Provider163, mail.Provider126:
+	if identification != nil {
 		passwordCaps = client.Caps()
-	}
-	if passwordCaps.Has(imap.CapID) {
-		// Identify the client to providers that advertise RFC 2971 before password login.
-		if _, err := client.ID(&imap.IDData{Name: "Mail MCP"}).Wait(); err != nil && !commandRejected(err) {
-			session.close()
-			return connection{}, failed(setup, "identify_client", err)
+		if passwordCaps.Has(imap.CapID) {
+			if _, err := client.ID(&imap.IDData{Name: "Mail MCP"}).Wait(); err != nil && !commandRejected(err) {
+				session.close()
+				return connection{}, failed(setup, "identify_client", err)
+			}
 		}
+		identification.done.Store(true)
 	}
 	authMethod := "LOGIN"
 	switch {
