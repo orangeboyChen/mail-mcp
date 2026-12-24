@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/orangeboyChen/mail-mcp/internal/config"
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,9 +14,9 @@ const singleton = 1
 var ErrSettingsConflict = errors.New("settings have changed; reload and try again")
 
 type settingsRow struct {
-	ID              int `gorm:"primaryKey;autoIncrement:false"`
-	Version         int64
-	config.Settings `gorm:"embedded"`
+	ID      int `gorm:"primaryKey;autoIncrement:false"`
+	Version int64
+	Events  bool
 }
 
 func (settingsRow) TableName() string { return "mail_mcp_settings" }
@@ -31,26 +30,27 @@ func (tokenRow) TableName() string { return "mail_mcp_access_token" }
 
 func initializeSettings(tx *gorm.DB) error {
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).
-		Create(&settingsRow{ID: singleton, Version: 1, Settings: config.DefaultSettings()}).Error
+		Create(&settingsRow{ID: singleton, Version: 1, Events: true}).Error
+}
+
+type EventSettings struct {
+	Events bool `json:"events"`
 }
 
 type SettingsRevision struct {
-	Version  int64           `json:"version"`
-	Settings config.Settings `json:"settings"`
+	Version  int64         `json:"version"`
+	Settings EventSettings `json:"settings"`
 }
 
 func (s *Store) Settings(ctx context.Context) (SettingsRevision, error) {
 	var row settingsRow
 	err := s.DB.WithContext(ctx).Where(Eq("id", singleton)).Take(&row).Error
-	return SettingsRevision{Version: row.Version, Settings: row.Settings}, err
+	return SettingsRevision{Version: row.Version, Settings: EventSettings{Events: row.Events}}, err
 }
 
 func (s *Store) SaveSettings(ctx context.Context, revision SettingsRevision) (SettingsRevision, error) {
-	if err := revision.Settings.Validate(); err != nil {
-		return SettingsRevision{}, err
-	}
-	next := settingsRow{Version: revision.Version + 1, Settings: revision.Settings}
-	result := s.DB.WithContext(ctx).Model(&settingsRow{}).Select("*").Omit("id").
+	next := settingsRow{Version: revision.Version + 1, Events: revision.Settings.Events}
+	result := s.DB.WithContext(ctx).Model(&settingsRow{}).Select("version", "events").
 		Where(Eq("id", singleton), Eq("version", revision.Version)).Updates(next)
 	if result.Error != nil {
 		return SettingsRevision{}, result.Error
@@ -58,7 +58,7 @@ func (s *Store) SaveSettings(ctx context.Context, revision SettingsRevision) (Se
 	if result.RowsAffected == 0 {
 		return SettingsRevision{}, ErrSettingsConflict
 	}
-	return SettingsRevision{Version: next.Version, Settings: next.Settings}, nil
+	return SettingsRevision{Version: next.Version, Settings: revision.Settings}, nil
 }
 
 func (s *Store) EventsEnabled(ctx context.Context) (bool, error) {

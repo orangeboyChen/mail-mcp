@@ -2,10 +2,13 @@ package config
 
 import (
 	"encoding/base64"
+	"log/slog"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
@@ -46,31 +49,66 @@ func TestBearerTokenConfiguration(t *testing.T) {
 	}
 }
 
-func TestSettingsValidation(t *testing.T) {
+func TestStartupSettingsFromEnvironment(t *testing.T) {
 	g := NewWithT(t)
-	settings := DefaultSettings()
-	g.Expect(settings.Validate()).To(Succeed())
-	settings.CallbackCIDRs = "198.18.0.0/15, 2001:db8::/32"
-	policy, err := settings.CallbackPolicy()
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
+	values := map[string]string{
+		"MAIL_MCP_EVENT_SOURCE": "eas", "MAIL_MCP_LOG_LEVEL": "warn", "MAIL_MCP_POLLING_FALLBACK": "true",
+		"MAIL_MCP_METRICS": "true", "MAIL_MCP_TIMEOUT": "30s", "MAIL_MCP_HEARTBEAT": "3m",
+		"MAIL_MCP_POLL_INTERVAL": "45s", "MAIL_MCP_CONNECTIONS": "5", "MAIL_MCP_WATCHERS": "6",
+		"MAIL_MCP_DB_CONNECTIONS": "20", "MCP_EVENTS_ALLOWED_CIDRS": "198.18.0.0/15, 2001:db8::/32",
+	}
+	for name := range values {
+		t.Setenv(name, "")
+	}
+	defaults, err := Load()
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(policy).To(HaveLen(2))
-	for _, tt := range []struct {
-		edit   func(*Settings)
-		detail string
-	}{
-		{func(s *Settings) { s.Source = "unsupported" }, "event source"},
-		{func(s *Settings) { s.LogLevel = "trace" }, "log level"},
-		{func(s *Settings) { s.HeartbeatSeconds = 9 }, "heartbeat"},
-		{func(s *Settings) { s.TimeoutSeconds = 0 }, "timeout"},
-		{func(s *Settings) { s.PollSeconds = 3601 }, "poll interval"},
-		{func(s *Settings) { s.Connections = 65 }, "mail connections"},
-		{func(s *Settings) { s.Watchers = 0 }, "folder watchers"},
-		{func(s *Settings) { s.DBConnections = 3 }, "database connections"},
-		{func(s *Settings) { s.CallbackCIDRs = "invalid" }, "CIDR"},
+	g.Expect(defaults.Source).To(Equal("auto"))
+	g.Expect(defaults.LogLevel).To(Equal(slog.LevelInfo))
+	g.Expect(defaults.Polling).To(BeFalse())
+	g.Expect(defaults.Metrics).To(BeFalse())
+	g.Expect(defaults.Timeout).To(Equal(15 * time.Second))
+	g.Expect(defaults.Heartbeat).To(Equal(4 * time.Minute))
+	g.Expect(defaults.PollInterval).To(Equal(time.Minute))
+	g.Expect(defaults.Connections).To(Equal(8))
+	g.Expect(defaults.Watchers).To(Equal(8))
+	g.Expect(defaults.DBConnections).To(Equal(12))
+	g.Expect(defaults.CallbackPolicy).To(BeEmpty())
+	fakeIP := netip.MustParseAddr("198.18.0.8")
+	g.Expect(defaults.CallbackPolicy.Allowed(fakeIP)).To(BeFalse())
+
+	for name, value := range values {
+		t.Setenv(name, value)
+	}
+	cfg, err := Load()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cfg.Source).To(Equal("eas"))
+	g.Expect(cfg.LogLevel).To(Equal(slog.LevelWarn))
+	g.Expect(cfg.Polling).To(BeTrue())
+	g.Expect(cfg.Metrics).To(BeTrue())
+	g.Expect(cfg.Timeout).To(Equal(30 * time.Second))
+	g.Expect(cfg.Heartbeat).To(Equal(3 * time.Minute))
+	g.Expect(cfg.PollInterval).To(Equal(45 * time.Second))
+	g.Expect(cfg.Connections).To(Equal(5))
+	g.Expect(cfg.Watchers).To(Equal(6))
+	g.Expect(cfg.DBConnections).To(Equal(20))
+	g.Expect(cfg.CallbackPolicy.Allowed(fakeIP)).To(BeTrue())
+	g.Expect(cfg.CallbackPolicy.Allowed(netip.MustParseAddr("2001:db8::1"))).To(BeTrue())
+	g.Expect(cfg.CallbackPolicy.Allowed(netip.MustParseAddr("192.168.1.1"))).To(BeFalse())
+
+	for name, value := range map[string]string{
+		"MAIL_MCP_EVENT_SOURCE": "unsupported", "MAIL_MCP_LOG_LEVEL": "trace", "MAIL_MCP_POLLING_FALLBACK": "maybe",
+		"MAIL_MCP_METRICS": "invalid", "MAIL_MCP_TIMEOUT": "bad", "MAIL_MCP_HEARTBEAT": "9s",
+		"MAIL_MCP_POLL_INTERVAL": "61m", "MAIL_MCP_CONNECTIONS": "0", "MAIL_MCP_WATCHERS": "65",
+		"MAIL_MCP_DB_CONNECTIONS": "3", "MCP_EVENTS_ALLOWED_CIDRS": "invalid",
 	} {
-		settings := DefaultSettings()
-		tt.edit(&settings)
-		g.Expect(settings.Validate()).To(MatchError(ContainSubstring(tt.detail)))
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			_, err := Load()
+			NewWithT(t).Expect(err).To(MatchError(ContainSubstring(name)))
+		})
 	}
 }
 
@@ -123,12 +161,14 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 	g := NewWithT(t)
 	template, err := os.ReadFile("../../.env.example")
 	g.Expect(err).NotTo(HaveOccurred())
-	source, err := os.ReadFile("config.go")
-	g.Expect(err).NotTo(HaveOccurred())
 	settings := map[string]bool{}
 	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_|OAUTH_|MCP_PUBLIC_)[A-Z_]+)"`)
-	for _, match := range names.FindAllSubmatch(source, -1) {
-		settings[string(match[1])] = true
+	for _, file := range []string{"config.go", "settings.go"} {
+		source, err := os.ReadFile(file)
+		g.Expect(err).NotTo(HaveOccurred())
+		for _, match := range names.FindAllSubmatch(source, -1) {
+			settings[string(match[1])] = true
+		}
 	}
 	for _, match := range regexp.MustCompile(`(?m)^([A-Z_]+)=`).FindAllSubmatch(template, -1) {
 		key := string(match[1])

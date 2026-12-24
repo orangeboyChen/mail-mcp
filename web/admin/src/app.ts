@@ -1,20 +1,6 @@
 type Provider = "qq" | "gmail" | "outlook" | "generic";
 type Permissions = { organize?: boolean; send?: boolean };
-type ServiceSettings = {
-  events: boolean;
-  metrics: boolean;
-  polling: boolean;
-  source: string;
-  log_level: string;
-  callback_cidrs: string;
-  timeout_seconds: number;
-  heartbeat_seconds: number;
-  poll_seconds: number;
-  connections: number;
-  watchers: number;
-  db_connections: number;
-};
-type SettingsRevision = { version: number; settings: ServiceSettings };
+type SettingsRevision = { version: number; settings: { events: boolean } };
 
 type Mailbox = {
   id: string;
@@ -337,9 +323,6 @@ function render() {
 
 async function showSettings() {
   const response = await api<SettingsRevision>("/settings");
-  const settings = response.settings;
-  const number = (label: string, key: keyof ServiceSettings, min: number, max: number) =>
-    field(label, key, String(settings[key]), { type: "number", required: true, min, max });
   app.innerHTML = `<div class="page-heading"><h1>Settings</h1>
     <button id="back-mailboxes" class="secondary" type="button">Mailboxes</button></div>
     <section class="sheet settings-sheet">
@@ -347,24 +330,8 @@ async function showSettings() {
       <form id="settings-form" class="account-form">
         <section class="form-section">
           <h2>Incoming mail</h2>
-          <label class="check"><input id="events" type="checkbox" ${settings.events ? "checked" : ""}> Enable email events</label>
+          <label class="check"><input id="events" type="checkbox" ${response.settings.events ? "checked" : ""}> Enable email events</label>
         </section>
-        <details class="form-section"><summary>Advanced settings</summary>
-          <p class="settings-note">Restart Mail MCP after saving changes in this section.</p>
-          <div class="field-grid">
-            ${selectField("Event source", "source", settings.source, { auto: "Auto", "imap-idle": "IMAP IDLE", eas: "ActiveSync" })}
-            ${selectField("Log level", "log_level", settings.log_level, { debug: "Debug", info: "Info", warn: "Warn", error: "Error" })}
-            ${number("Push heartbeat (seconds)", "heartbeat_seconds", 10, 1200)}
-            ${number("Poll interval (seconds)", "poll_seconds", 10, 3600)}
-            ${number("Network timeout (seconds)", "timeout_seconds", 1, 120)}
-            ${number("Mail connections", "connections", 1, 64)}
-            ${number("Folder watchers", "watchers", 1, 64)}
-            ${number("Database connections", "db_connections", 4, 100)}
-            ${field("Trusted callback CIDRs", "callback_cidrs", settings.callback_cidrs, { placeholder: "Comma-separated CIDRs" })}
-            <label class="check"><input id="polling" type="checkbox" ${settings.polling ? "checked" : ""}> Allow polling fallback</label>
-            <label class="check"><input id="metrics" type="checkbox" ${settings.metrics ? "checked" : ""}> Enable Prometheus metrics</label>
-          </div>
-        </details>
         <footer class="sheet-footer"><span></span><button id="save-settings" class="primary">Save settings</button></footer>
       </form>
     </section>`;
@@ -372,23 +339,15 @@ async function showSettings() {
     void action(event.currentTarget as HTMLButtonElement, refresh);
   node<HTMLFormElement>("settings-form").onsubmit = (event) => {
     event.preventDefault();
-    const enabled = (id: string) => node<HTMLInputElement>(id).checked;
-    const integer = (id: string) => node<HTMLInputElement>(id).valueAsNumber;
     const save = node<HTMLButtonElement>("save-settings");
     void action(save, async () => {
       const updated = await api<SettingsRevision>("/settings", "PUT", {
         version: response.version,
-        settings: {
-          events: enabled("events"), metrics: enabled("metrics"), polling: enabled("polling"),
-          source: value("source"), log_level: value("log_level"), callback_cidrs: value("callback_cidrs"),
-          timeout_seconds: integer("timeout_seconds"), heartbeat_seconds: integer("heartbeat_seconds"),
-          poll_seconds: integer("poll_seconds"), connections: integer("connections"),
-          watchers: integer("watchers"), db_connections: integer("db_connections"),
-        },
+        settings: { events: node<HTMLInputElement>("events").checked },
       });
       response.version = updated.version;
       if (save.isConnected) {
-        notify("Settings saved. The event switch is live. Restart to apply advanced settings.");
+        notify("Email event settings saved.");
       }
     });
   };

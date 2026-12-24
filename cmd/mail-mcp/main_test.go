@@ -26,6 +26,8 @@ func configure(t *testing.T) {
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
 	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
 	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
+	t.Setenv("MAIL_MCP_METRICS", "")
+	t.Setenv("MCP_EVENTS_ALLOWED_CIDRS", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 }
 
@@ -58,11 +60,7 @@ func TestStandaloneHTTPAndConsole(t *testing.T) {
 			g.Expect(store.SetTokenGrant(t.Context(), mcpauth.DirectGrant(former))).To(Succeed())
 			if authenticated {
 				t.Setenv("MAIL_MCP_BEARER_TOKEN", bearer)
-				settings, err := store.Settings(t.Context())
-				g.Expect(err).NotTo(HaveOccurred())
-				settings.Settings.Metrics = true
-				_, err = store.SaveSettings(t.Context(), settings)
-				g.Expect(err).NotTo(HaveOccurred())
+				t.Setenv("MAIL_MCP_METRICS", "true")
 			}
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -199,23 +197,12 @@ func TestSetupAndMailboxAuthorizationFromDatabase(t *testing.T) {
 	}
 }
 
-func TestStartupRejectsInvalidPersistedCallbackNetworks(t *testing.T) {
+func TestStartupRejectsInvalidCallbackCIDRs(t *testing.T) {
 	g := NewWithT(t)
 	configure(t)
-	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
-	cfg, err := config.Load()
-	g.Expect(err).NotTo(HaveOccurred())
-	store, err := postgres.Open(t.Context(), cfg.DatabaseURL, 4, cfg.EventKey)
-	g.Expect(err).NotTo(HaveOccurred())
-	defer store.Close()
-	settings, err := store.Settings(t.Context())
-	g.Expect(err).NotTo(HaveOccurred())
-	settings.Settings.CallbackCIDRs = "invalid-prefix"
-	_, err = store.SaveSettings(t.Context(), settings)
-	g.Expect(err).To(MatchError(ContainSubstring("trusted callback CIDRs")))
-	g.Expect(store.DB.WithContext(t.Context()).Table("mail_mcp_settings").Where(postgres.Eq("id", 1)).
-		Select("CallbackCIDRs").Updates(settings.Settings).Error).To(Succeed())
-	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("trusted callback CIDRs")))
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://fixture.invalid/mail")
+	t.Setenv("MCP_EVENTS_ALLOWED_CIDRS", "198.18.0.0/15,invalid-prefix")
+	g.Expect(run(t.Context(), false, "", false, address(t))).To(MatchError(ContainSubstring("MCP_EVENTS_ALLOWED_CIDRS")))
 }
 
 func TestHTTPSConsoleOriginFromEnvironment(t *testing.T) {

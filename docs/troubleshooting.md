@@ -17,8 +17,8 @@ An MCP client with bearer support can subscribe to `email.received` over the sam
 | HTTP 401 | Send the configured bearer token in the `Authorization` header. |
 | Discovery returns tools but no events | Check **Settings → Enable email events**, the matched account principal and grant, and the `method=server/discover` log. Inspector tool discovery alone cannot verify event negotiation. |
 | `-32015` | Inspect `error.data.reason`, `error.data.detail`, and the verification log. `address_blocked` identifies a disallowed resolved address. `dns_error`, `tls_error`, `timeout`, `http_error`, `redirect`, and `challenge_failed` identify subsequent failure stages. |
-| Subscription returns `watcher_capacity` | The requested account and folder scope exceeds the available watcher slots. Narrow the event filter or raise **Settings → Advanced settings → Folder watchers** and restart all replicas. The server rejects the subscription change as a unit. |
-| DNS returns Fake-IP | Verify that the local transparent proxy handles the resolved route. If intended, add `198.18.0.0/15` under **Settings → Advanced settings → Trusted callback CIDRs** and restart all replicas. TLS still validates the original hostname. |
+| Subscription returns `watcher_capacity` | The requested account and folder scope exceeds the available watcher slots. Narrow the event filter or increase `MAIL_MCP_WATCHERS` and restart all replicas. The server rejects the subscription change as a unit. |
+| DNS returns Fake-IP | Verify that the local transparent proxy handles the resolved route. If intended, add `198.18.0.0/15` to `MCP_EVENTS_ALLOWED_CIDRS` and restart all replicas. TLS still validates the original hostname. |
 | No watcher activity or new events | Check the source mode, account authorization, folder, and provider logs. Verify advertised push support and that real arrivals generate push notifications. A baseline intentionally ignores content already present when subscribing. |
 | Outbox grows | Check callback outcome, retry metrics, database connectivity, and grant validity. A process failure after acknowledgement can cause a repeat delivery with the same ID. |
 

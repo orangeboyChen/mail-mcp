@@ -13,28 +13,25 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | `OAUTH_CLIENT_ID` | Confidential client ID issued by your identity provider. |
 | `OAUTH_CLIENT_SECRET` | Confidential client secret from the provider. |
 | `OAUTH_ALLOWED_EMAIL` | Exact verified administrator email. |
+| `MAIL_MCP_EVENT_SOURCE` | Default push strategy, either `auto`, `imap-idle`, or `eas`. Defaults to `auto`, which prefers IMAP IDLE and can switch to a configured ActiveSync endpoint. |
+| `MAIL_MCP_POLLING_FALLBACK` | Permit IMAP polling when push is unavailable. Defaults to `false`. |
+| `MAIL_MCP_POLL_INTERVAL` | Interval for the polling fallback. Defaults to `1m`. |
+| `MAIL_MCP_HEARTBEAT` | IMAP IDLE renewal interval and requested ActiveSync heartbeat. Defaults to `4m`. |
+| `MAIL_MCP_TIMEOUT` | Mail network timeout. Defaults to `15s`. Webhook attempts are capped at 10 seconds. |
+| `MAIL_MCP_CONNECTIONS` | Concurrent mail connections per operation adapter. Defaults to `8`. |
+| `MAIL_MCP_WATCHERS` | Maximum distinct active mailbox and folder targets across replicas. Defaults to `8`. |
+| `MAIL_MCP_DB_CONNECTIONS` | Maximum PostgreSQL connections per replica. Defaults to `12`. |
+| `MAIL_MCP_LOG_LEVEL` | Minimum log level, either `debug`, `info`, `warn`, or `error`. Defaults to `info`. |
+| `MAIL_MCP_METRICS` | Enable bearer-authenticated Prometheus metrics on `/metrics`. Defaults to `false`. |
+| `MCP_EVENTS_ALLOWED_CIDRS` | Comma-separated IPv4 and IPv6 exceptions for webhook destinations. Defaults to an empty list. For an intentional Fake-IP route, use `198.18.0.0/15`. |
+
+Set the same startup options on all replicas and restart Mail MCP to apply changes. When upgrading, transfer any custom values from the former Advanced settings section to the corresponding variables.
 
 Open `/admin/` on the configured origin. Mail MCP serves `/mcp` and `/admin/` on port 8081 and binds to loopback by default. [Deployment guide](deployment.md)
 
 ## Service settings
 
-Open **Settings** in the console. The incoming-mail event switch takes effect across replicas without a restart.
-
-Advanced settings are loaded at startup. Restart replicas after changing these values.
-
-| Setting | Default | Behavior |
-| --- | --- | --- |
-| Event source | Auto | Prefer IMAP IDLE. Auto can switch to the mailbox's configured EAS endpoint. |
-| Polling fallback | Off | Explicitly permits indexed IMAP polling if push is unavailable. |
-| Poll interval | 60 seconds | Used by the polling fallback. |
-| Push heartbeat | 240 seconds | IMAP IDLE renewal and requested EAS heartbeat. |
-| Network timeout | 15 seconds | Mail operation timeout. Webhook attempts are capped at 10 seconds. |
-| Mail connections | 8 | Concurrent mail connections per operation adapter. |
-| Folder watchers | 8 | Maximum distinct active mailbox and folder targets across replicas. |
-| Database connections | 12 | Maximum PostgreSQL connections per replica. |
-| Log level | Info | Minimum level for structured service logs. |
-| Prometheus metrics | Off | Enables authenticated metrics on `/metrics`. |
-| Trusted callback CIDRs | Empty | Comma-separated network exceptions for webhook delivery. For an intentional transparent-proxy Fake-IP route, use `198.18.0.0/15`. |
+Use **Enable email events** in the console to control incoming-mail events across replicas. The switch takes effect without a restart.
 
 ## Mailbox settings
 

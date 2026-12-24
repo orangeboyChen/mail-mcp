@@ -321,7 +321,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 		return nil, &RPCError{
 			Code: -32000, Message: "Mail watcher capacity exceeded",
 			Data: map[string]any{"reason": "watcher_capacity", "limit": s.watcherLimit(),
-				"detail": "Narrow the account or folder filter, or ask the operator to raise the Folder watchers limit in the console and restart all replicas."},
+				"detail": "Narrow the account or folder filter, or ask the operator to increase MAIL_MCP_WATCHERS and restart all replicas."},
 		}
 	}
 	if err != nil {
