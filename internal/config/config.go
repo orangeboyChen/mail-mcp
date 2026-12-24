@@ -21,6 +21,8 @@ import (
 
 type Config struct {
 	DatabaseURL           string
+	AdminOrigin           string
+	BearerToken           string
 	EventKey, ProviderKey []byte
 }
 
@@ -52,12 +54,18 @@ type AccountInput struct {
 }
 
 var accountID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var bearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
 func Load() (Config, error) {
 	var c Config
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
+	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
 	if c.DatabaseURL == "" {
 		return c, errors.New("MAIL_MCP_DATABASE_URL is required")
+	}
+	c.BearerToken = os.Getenv("MAIL_MCP_BEARER_TOKEN")
+	if c.BearerToken != "" && (len(c.BearerToken) < 32 || len(c.BearerToken) > 512 || !bearerTokenPattern.MatchString(c.BearerToken)) {
+		return c, errors.New("MAIL_MCP_BEARER_TOKEN must be a bearer token of 32 to 512 characters")
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_ENCRYPTION_KEY"))
 	if err != nil || len(key) != 32 {

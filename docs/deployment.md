@@ -1,34 +1,23 @@
 # Deployment
 
-Mail MCP runs as one service with shared PostgreSQL. Configure the database URL and encryption key. The Passkey console starts at `http://localhost:8082/admin/`. Mailboxes are added from that page and stored in PostgreSQL. Deployments can connect with an empty database.
+Mail MCP runs as one service with a built-in Passkey console and shared PostgreSQL. Before enrolling the administrator, set `MAIL_MCP_ADMIN_ORIGIN` to the HTTPS origin your browser uses for the console, such as `https://mail-admin.example.com`. The configured origin is used for Passkey verification and the provider OAuth callback URL.
 
 ## Docker Compose
 
-Copy [.env.example](../.env.example) to `.env`. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Generate the encryption key with `openssl rand -base64 32`. Keep the encryption key stable across replicas and restarts.
+Copy [.env.example](../.env.example) to `.env`. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Generate the encryption key with `openssl rand -base64 32` and keep it stable across replicas and restarts. Set `MAIL_MCP_BEARER_TOKEN` for HTTP MCP access and `MAIL_MCP_ADMIN_ORIGIN` for an HTTPS console. Compose publishes port 8081 on host loopback.
 
 ```sh
 docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml exec mail /mail-mcp -admin-setup
 ```
 
-Compose publishes MCP port 8081 and management port 8082 on host loopback. Use the returned setup token at `http://localhost:8082/admin/` to register your Passkey. Generate an MCP access token under **Settings**. For a remote machine, tunnel port 8082 over SSH before opening the console. Expose only `/mcp` through a public HTTPS reverse proxy that forwards requests to port 8081. Preserve the `Authorization`, `Mcp-*`, and response content type headers.
-
-## Kubernetes
-
-Use the [example manifest](../deploy/kubernetes.yaml) with a pinned application image and a shared PostgreSQL database. The Service targets only MCP port 8081. Keep the console on Pod loopback and reach it with a port forward.
-
-```sh
-kubectl create secret generic mail-mcp-settings --from-env-file=/secure/mail-mcp.env
-kubectl apply -f deploy/kubernetes.yaml
-kubectl exec deploy/mail-mcp -c mail-mcp -- /mail-mcp -admin-setup
-kubectl port-forward deploy/mail-mcp 8082:8082
-```
-
-Keep the database and management listener private. The token configured in the console applies across replicas. Rotating it invalidates outstanding subscriptions and confirmations tied to the previous credential. The optional `/metrics` endpoint accepts the configured bearer token.
+The setup command prints a one-time token to your terminal. Paste it into the console and create a Passkey within 15 minutes. For local access with the default origin, open `http://localhost:8081/admin/`.
 
 ## Client authentication and health
 
 Send `Authorization: Bearer <token>` on every HTTP MCP request, including discovery through localhost. The local `-stdio` transport provides read-only mailbox access to a trusted process. Native webhooks use HTTP transport and require a configured bearer token.
+
+Set the same `MAIL_MCP_BEARER_TOKEN` on each replica. Restart the service after setting, replacing, or clearing the token. With Compose, rerun `docker compose -f deploy/compose.yaml up -d` after editing `.env` to apply the new value. Rotation invalidates outstanding subscriptions and confirmations tied to the previous credential. The optional `/metrics` endpoint accepts the same bearer token.
 
 The sample supports MCP clients that can supply a bearer token. A ChatGPT connection requiring OAuth discovery needs its own compatible deployment integration before a live subscription can be verified.
 

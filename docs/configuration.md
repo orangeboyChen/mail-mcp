@@ -1,17 +1,19 @@
 # Configuration
 
-Copy [.env.example](../.env.example) and provide the two values Mail MCP needs before it can open PostgreSQL. All service settings and credentials are managed in the Passkey console.
+Copy [.env.example](../.env.example) and provide the database URL and encryption key. Set the console origin before the first Passkey enrollment if you access the console through HTTPS.
 
 | Environment variable | Purpose |
 | --- | --- |
 | `MAIL_MCP_DATABASE_URL` | PostgreSQL URL. Use TLS with certificate verification across networks. |
 | `MAIL_MCP_ENCRYPTION_KEY` | Base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
+| `MAIL_MCP_BEARER_TOKEN` | HTTP MCP and metrics access token. Use 32 to 512 bearer-token characters, such as the output of `openssl rand -hex 32`. An empty value disables authenticated HTTP MCP access. |
+| `MAIL_MCP_ADMIN_ORIGIN` | Browser-facing console origin, such as `https://mail-admin.example.com`. Defaults to `http://localhost:8081`. Use HTTPS for a custom hostname and include the port if it is nonstandard. |
 
-The console is available at `http://localhost:8082/admin/`. The MCP listener uses port 8081. Both bind to loopback by default. The deployment examples set the bindings needed by the container. [Deployment guide](deployment.md)
+Open `/admin/` on the configured origin. Mail MCP serves `/mcp` and `/admin/` on port 8081 and binds to loopback by default. [Deployment guide](deployment.md)
 
 ## Service settings
 
-Open **Settings** in the console. The MCP access token is displayed once when generated. Rotation or revocation takes effect across replicas for new requests. The incoming-mail event switch also takes effect across replicas without a restart.
+Open **Settings** in the console. The incoming-mail event switch takes effect across replicas without a restart.
 
 Advanced settings are loaded at startup. Restart replicas after changing these values.
 

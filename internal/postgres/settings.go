@@ -71,11 +71,7 @@ func (s *Store) EventsEnabledTx(ctx context.Context, tx *gorm.DB) (bool, error) 
 	return row.Events, err
 }
 
-func (s *Store) TokenConfigured(ctx context.Context) (bool, error) {
-	return Exists(s.DB.WithContext(ctx).Where(Eq("id", singleton)), &tokenRow{})
-}
-
-// SetTokenGrant stores the token fingerprint. An empty fingerprint revokes access.
+// SetTokenGrant shares the startup token fingerprint across replicas. An empty fingerprint revokes access.
 func (s *Store) SetTokenGrant(ctx context.Context, grant string) error {
 	db := s.DB.WithContext(ctx)
 	if grant == "" {

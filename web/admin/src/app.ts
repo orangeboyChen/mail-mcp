@@ -15,7 +15,6 @@ type ServiceSettings = {
   db_connections: number;
 };
 type SettingsRevision = { version: number; settings: ServiceSettings };
-type ConsoleSettings = SettingsRevision & { token_configured: boolean };
 
 type Mailbox = {
   id: string;
@@ -337,7 +336,7 @@ function render() {
 }
 
 async function showSettings() {
-  const response = await api<ConsoleSettings>("/settings");
+  const response = await api<SettingsRevision>("/settings");
   const settings = response.settings;
   const number = (label: string, key: keyof ServiceSettings, min: number, max: number) =>
     field(label, key, String(settings[key]), { type: "number", required: true, min, max });
@@ -345,20 +344,6 @@ async function showSettings() {
     <button id="back-mailboxes" class="secondary" type="button">Mailboxes</button></div>
     <section class="sheet settings-sheet">
       <p id="feedback" class="feedback settings-feedback" role="status" hidden></p>
-      <section class="form-section">
-        <h2>MCP access token</h2>
-        <p id="token-status" class="settings-note"></p>
-        <div class="button-row">
-          <button id="generate-token" class="primary" type="button"></button>
-          <button id="revoke-token" class="secondary" type="button">Revoke token</button>
-        </div>
-        <div id="issued-token" class="field" hidden>
-          <label for="token-value">New token</label>
-          <input id="token-value" readonly autocomplete="off">
-          <p class="settings-note">Copy this token now. It is shown only when generated.</p>
-          <button id="copy-token" class="secondary" type="button">Copy token</button>
-        </div>
-      </section>
       <form id="settings-form" class="account-form">
         <section class="form-section">
           <h2>Incoming mail</h2>
@@ -383,48 +368,8 @@ async function showSettings() {
         <footer class="sheet-footer"><span></span><button id="save-settings" class="primary">Save settings</button></footer>
       </form>
     </section>`;
-  const tokenStatus = node("token-status");
-  const generate = node<HTMLButtonElement>("generate-token");
-  const revoke = node<HTMLButtonElement>("revoke-token");
-  const issued = node("issued-token");
-  const tokenValue = node<HTMLInputElement>("token-value");
-  function showTokenStatus() {
-    tokenStatus.textContent = response.token_configured ? "An access token is configured." : "Generate a token to enable HTTP MCP access.";
-    generate.textContent = response.token_configured ? "Rotate token" : "Generate token";
-    revoke.hidden = !response.token_configured;
-  }
-  showTokenStatus();
   node<HTMLButtonElement>("back-mailboxes").onclick = (event) =>
     void action(event.currentTarget as HTMLButtonElement, refresh);
-  generate.onclick = () => {
-    if (response.token_configured && !confirm("Rotate the MCP token? Clients with the current token will lose access.")) return;
-    void action(generate, async () => {
-      const { token } = await api<{ token: string }>("/settings/token", "POST");
-      response.token_configured = true;
-      if (!generate.isConnected) return;
-      showTokenStatus();
-      tokenValue.value = token;
-      issued.hidden = false;
-      tokenValue.select();
-    });
-  };
-  revoke.onclick = () => {
-    if (!confirm("Revoke the MCP token? Existing clients will lose HTTP access.")) return;
-    void action(revoke, async () => {
-      await api("/settings/token", "DELETE");
-      response.token_configured = false;
-      if (!revoke.isConnected) return;
-      showTokenStatus();
-      tokenValue.value = "";
-      issued.hidden = true;
-      notify("MCP token revoked.");
-    });
-  };
-  node<HTMLButtonElement>("copy-token").onclick = (event) =>
-    void action(event.currentTarget as HTMLButtonElement, async () => {
-      await navigator.clipboard.writeText(tokenValue.value);
-      notify("MCP token copied.");
-    });
   node<HTMLFormElement>("settings-form").onsubmit = (event) => {
     event.preventDefault();
     const enabled = (id: string) => node<HTMLInputElement>(id).checked;

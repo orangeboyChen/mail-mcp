@@ -19,13 +19,12 @@ for attempt in {1..30}; do
 done
 docker exec "$database" pg_isready -h 127.0.0.1 -U postgres >/dev/null
 container=$(docker run -d --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  --network "$network" -p 127.0.0.1::8081 -p 127.0.0.1::8082 \
+  --network "$network" -p 127.0.0.1::8081 \
   -e 'MAIL_MCP_DATABASE_URL=postgres://postgres:synthetic@postgres:5432/postgres?sslmode=disable' \
   -e 'MAIL_MCP_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' \
-  "$image" -container -container-admin)
+  "$image" -container)
 url=http://$(docker port "$container" 8081/tcp)
-admin_url=http://$(docker port "$container" 8082/tcp)
 curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 "$url/readyz"
 test "$(curl --silent -o /dev/null -w '%{http_code}' "$url/mcp")" = 401
-curl --fail --silent --show-error -H 'Host: localhost:8082' "$admin_url/admin/api/session" |
+curl --fail --silent --show-error -H 'Host: localhost:8081' "$url/admin/api/session" |
   jq -e '.registered == false and .signed_in == false'

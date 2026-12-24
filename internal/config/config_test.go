@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -13,6 +14,7 @@ import (
 func TestBootstrapConfiguration(t *testing.T) {
 	g := NewWithT(t)
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
+	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
 	_, err := Load()
 	g.Expect(err).To(MatchError(ContainSubstring("DATABASE_URL")))
 	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
@@ -25,6 +27,23 @@ func TestBootstrapConfiguration(t *testing.T) {
 	g.Expect(c.EventKey).To(HaveLen(32))
 	g.Expect(c.ProviderKey).To(HaveLen(32))
 	g.Expect(c.ProviderKey).NotTo(Equal(c.EventKey))
+}
+
+func TestBearerTokenConfiguration(t *testing.T) {
+	g := NewWithT(t)
+	t.Setenv("MAIL_MCP_DATABASE_URL", "postgres://synthetic")
+	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	for _, token := range []string{"", strings.Repeat("a", 32)} {
+		t.Setenv("MAIL_MCP_BEARER_TOKEN", token)
+		cfg, err := Load()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cfg.BearerToken).To(Equal(token))
+	}
+	for _, token := range []string{"short", strings.Repeat("a", 513), strings.Repeat("a", 32) + " "} {
+		t.Setenv("MAIL_MCP_BEARER_TOKEN", token)
+		_, err := Load()
+		g.Expect(err).To(MatchError(ContainSubstring("MAIL_MCP_BEARER_TOKEN")))
+	}
 }
 
 func TestSettingsValidation(t *testing.T) {
