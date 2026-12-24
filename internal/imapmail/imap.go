@@ -409,18 +409,28 @@ func (a *Adapter) Read(ctx context.Context, account mail.Account, loc mail.Locat
 		if len(raw) == 0 {
 			return mail.ErrUnavailable
 		}
-		if rows[0].RFC822Size > a.MaxMessage || int64(len(raw)) > a.MaxMessage {
+		reported, received := rows[0].RFC822Size, int64(len(raw))
+		if reported > a.MaxMessage || received > a.MaxMessage {
 			return mail.ErrTooLarge
 		}
-		// BODY.PEEK[] starts at offset zero and requests more than the
-		// allowed message size. A shorter literal is not a complete message.
-		if size := rows[0].RFC822Size; size > 0 && size != int64(len(raw)) {
-			return fmt.Errorf("%w (fetch: size mismatch, received %d, expected %d)", mail.ErrUnavailable, len(raw), size)
+		// RFC 9051 section 2.3.4 says RFC822.SIZE SHOULD match BODY[].
+		// Reject short reads even if the prefix happens to be valid MIME.
+		mismatch := func() error {
+			return fmt.Errorf("%w (fetch: size mismatch, received %d, expected %d)", mail.ErrUnavailable, received, reported)
+		}
+		if received < reported {
+			return mismatch()
 		}
 		out, err = mail.ParseContent(raw, metadata(account.ID, loc.Folder, loc.Epoch, rows[0]), part, a.MaxPart)
-		if out.MIMEIncomplete && rows[0].RFC822Size == 0 {
+		// An undercount is tolerable for a successful, bounded FETCH, but
+		// recovering from a missing MIME delimiter needs independent evidence
+		// that the entire message arrived.
+		if out.MIMEIncomplete && reported != received {
 			out = mail.Content{}
-			return fmt.Errorf("%w (fetch: size unavailable, received %d)", mail.ErrUnavailable, len(raw))
+			if reported == 0 {
+				return fmt.Errorf("%w (fetch: size unavailable, received %d)", mail.ErrUnavailable, received)
+			}
+			return mismatch()
 		}
 		return err
 	})
