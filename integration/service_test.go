@@ -645,6 +645,23 @@ func TestToolRPCAndOrganizeConfirmations(t *testing.T) {
 	expect("read_message", partial, "Readable")
 	expect("list_attachments", partial, "sample.bin")
 	expect("download_attachment", map[string]any{"message_id": partial["message_id"], "part": 1}, "invalid MIME transfer encoding")
+	unknown := appendMessage("Content-Type: text/plain\r\n\r\nReadable\r\n--b\r\nContent-Disposition: attachment; filename=opaque.bin\r\nContent-Transfer-Encoding: x-private\r\n\r\nopaque" + attachment + "YWJj")
+	for _, name := range []string{"read_message", "list_attachments"} {
+		result := string(call(name, unknown)["result"])
+		g.Expect(result).To(ContainSubstring("opaque.bin"), name)
+		g.Expect(result).To(ContainSubstring("sample.bin"), name)
+		g.Expect(result).NotTo(ContainSubstring("x-private"), name)
+	}
+	expect("read_message", unknown, "Readable")
+	expect("download_attachment", map[string]any{"message_id": unknown["message_id"], "part": 1}, "unsupported transfer encoding")
+	expect("download_attachment", map[string]any{"message_id": unknown["message_id"], "part": 2}, "YWJj")
+	brokenHeader := appendMessage("Content-Type: text/plain\r\n\r\nReadable\r\n--b\r\nprivate malformed header\r\n\r\nbody")
+	for _, name := range []string{"read_message", "list_attachments"} {
+		result := string(call(name, brokenHeader)["result"])
+		g.Expect(result).To(ContainSubstring("invalid MIME part (walk: malformed header)"))
+		g.Expect(result).NotTo(ContainSubstring("private"))
+		g.Expect(result).NotTo(ContainSubstring("Readable"))
+	}
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "read", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "flagged", "enabled": true}, "updated")
 	expect("set_message_flag", map[string]any{"message_id": id, "flag": "unsupported", "enabled": true}, "use read or flagged")

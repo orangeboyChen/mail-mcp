@@ -36,74 +36,137 @@ func DecodeText(s string) string {
 // AttachmentsOnly skips body decoding when the caller only needs metadata.
 const AttachmentsOnly = -1
 
-var errTransferEncoding = errors.New("invalid MIME transfer encoding")
+const maxMIMEDepth = 64
+
+var (
+	errTransferEncoding = errors.New("invalid MIME transfer encoding")
+	errUnknownEncoding  = errors.New("invalid MIME part (decode: unsupported transfer encoding)")
+	errNesting          = errors.New("invalid MIME part (walk: nesting limit)")
+)
 
 func ParseContent(raw []byte, meta Message, wanted int, maxPart int64) (Content, error) {
 	out := Content{Message: meta, Attachments: []Attachment{}}
-	reader, err := mimemail.CreateReader(bytes.NewReader(raw))
+	root, err := message.Read(bytes.NewReader(raw))
 	if err != nil && !message.IsUnknownCharset(err) {
-		return out, errors.New("invalid MIME message")
+		if message.IsUnknownEncoding(err) {
+			return out, errors.New("invalid MIME message (decode: unsupported transfer encoding)")
+		}
+		return out, errors.New("invalid MIME message (read: header)")
 	}
-	defer reader.Close()
-	if refs, err := reader.Header.MsgIDList("References"); err == nil {
+	header := mimemail.Header{Header: root.Header}
+	if refs, err := header.MsgIDList("References"); err == nil {
 		out.Message.References = refs
 	}
 	part := 0
-	for {
-		p, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
+	var bodyErr error
+	// Unlike mail.Reader.NextPart, Walk preserves the entity on unknown
+	// encodings. Its header is usable for numbering, but its body is raw.
+	err = root.Walk(func(path []int, p *message.Entity, decodeErr error) error {
+		if len(path) > maxMIMEDepth {
+			return errNesting
 		}
-		if err != nil && !message.IsUnknownCharset(err) {
-			return out, errors.New("invalid MIME part")
+		typ, _, _ := p.Header.ContentType()
+		if strings.HasPrefix(typ, "multipart/") {
+			return nil
 		}
-		switch header := p.Header.(type) {
-		case *mimemail.InlineHeader:
-			typ, _, _ := header.ContentType()
-			if wanted == 0 && ((typ == "text/plain" && out.Text == "") || (typ == "text/html" && out.HTML == "")) {
-				b, err := readPart(p.Body, maxPart)
-				if errors.Is(err, errTransferEncoding) {
-					// Discard the entire failed part, including any decoded prefix.
-					out.BodyDecodeError = true
-					continue
-				}
-				if err != nil {
-					return out, err
-				}
-				if typ == "text/plain" && out.Text == "" {
-					out.Text = DecodeText(string(b))
-				}
-				if typ == "text/html" && out.HTML == "" {
-					out.HTML = DecodeText(string(b))
-				}
+		unknown := message.IsUnknownEncoding(decodeErr) || unsupportedEncoding(&p.Header)
+		disp, _, _ := p.Header.ContentDisposition()
+		// Match go-message/mail's inline and attachment classification.
+		if disp == "inline" || (disp != "attachment" && strings.HasPrefix(typ, "text/")) {
+			if wanted != 0 || (typ != "text/plain" && typ != "text/html") {
+				return nil
 			}
-		case *mimemail.AttachmentHeader:
-			part++
-			name, _ := header.Filename()
-			typ, _, _ := header.ContentType()
-			if part == wanted {
-				out.Data, err = readPart(p.Body, maxPart)
-				out.Attachments = []Attachment{{part, DecodeText(name), typ, len(out.Data)}}
-				return out, err
+			if unknown {
+				out.BodyDecodeError = true
+				bodyErr = errUnknownEncoding
+				return nil
 			}
-			if wanted > 0 {
-				continue
+			target := &out.Text
+			if typ == "text/html" {
+				target = &out.HTML
 			}
-			n, err := io.Copy(io.Discard, p.Body)
+			if *target != "" {
+				return nil
+			}
+			b, err := readPart(p.Body, maxPart)
+			if errors.Is(err, errTransferEncoding) {
+				out.BodyDecodeError = true
+				if bodyErr == nil {
+					bodyErr = err
+				}
+				return nil
+			}
+			if err == nil {
+				*target = DecodeText(string(b))
+			}
+			return err
+		}
+
+		part++
+		if wanted > 0 && wanted != part {
+			return nil
+		}
+		h := mimemail.AttachmentHeader{Header: p.Header}
+		name, _ := h.Filename()
+		attachment := Attachment{part, DecodeText(name), typ, -1}
+		if part == wanted {
+			if unknown {
+				return errUnknownEncoding
+			}
+			data, err := readPart(p.Body, maxPart)
 			if err != nil {
-				// Keep numbering stable without reporting a partial byte count.
-				n = -1
+				return err
 			}
-			out.Attachments = append(out.Attachments, Attachment{part, DecodeText(name), typ, int(n)})
+			out.Data = data
+			attachment.Size = len(data)
+		} else if !unknown {
+			if n, err := io.Copy(io.Discard, p.Body); err == nil {
+				attachment.Size = int(n)
+			}
 		}
+		out.Attachments = append(out.Attachments, attachment)
+		return nil
+	})
+	if err != nil {
+		return Content{}, safePartError(err)
 	}
-	if out.BodyDecodeError && out.Text == "" && out.HTML == "" {
-		return out, errTransferEncoding
+	if bodyErr != nil && out.Text == "" && out.HTML == "" {
+		return out, bodyErr
 	}
-	if wanted != 0 && wanted != AttachmentsOnly {
+	if wanted != 0 && wanted != AttachmentsOnly && len(out.Attachments) == 0 {
 		return out, errors.New("attachment part does not exist")
 	}
 	return out, nil
+}
+
+// message.New can replace an unknown encoding error with a charset error.
+// Check the decoder's supported set even when Walk reports only the latter.
+func unsupportedEncoding(h *message.Header) bool {
+	switch strings.ToLower(h.Get("Content-Transfer-Encoding")) {
+	case "", "7bit", "8bit", "binary", "base64", "quoted-printable":
+		return false
+	default:
+		return true
+	}
+}
+
+// Parser errors can include complete header or boundary lines. Only expose
+// fixed categories, never the original error or an untrusted encoding name.
+func safePartError(err error) error {
+	switch err {
+	case ErrTooLarge, errTransferEncoding, errUnknownEncoding, errNesting:
+		return err
+	}
+	switch {
+	case strings.HasPrefix(err.Error(), "message: malformed MIME header"):
+		return errors.New("invalid MIME part (walk: malformed header)")
+	case err.Error() == "multipart: NextPart: EOF":
+		return errors.New("invalid MIME part (walk: unexpected end)")
+	case strings.HasPrefix(err.Error(), "multipart:"):
+		return errors.New("invalid MIME part (walk: boundary)")
+	default:
+		return errors.New("invalid MIME part (walk: structure)")
+	}
 }
 
 func readPart(r io.Reader, max int64) ([]byte, error) {
