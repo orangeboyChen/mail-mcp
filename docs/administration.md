@@ -33,7 +33,3 @@ Use **Add mailbox** to enter the provider, address, optional display name, and M
 Open **Settings** after signing in. Generate an MCP token and save the value before leaving the page. The server stores its fingerprint. Rotation replaces the previous token, and revocation disables HTTP MCP access. Both changes apply to new requests across replicas.
 
 The incoming-mail event switch is live. Disabling it pauses delivery and stops folder watchers at their next refresh. In-flight callbacks can finish. Restart Mail MCP after changing the advanced settings to apply the new connection limits, source, timeouts, log level, metrics, or callback network policy.
-
-## Deploy the admin route
-
-Use the [deployment guide](deployment.md) to configure an HTTPS route to the management listener before first-time setup. Keep the management hostname private.
