@@ -13,60 +13,11 @@ docker compose -f deploy/compose.yaml exec mail /mail-mcp -admin-setup
 
 The setup command prints a one-time token to your terminal. Paste it into the console and create a Passkey within 15 minutes. For local access with the default origin, open `http://localhost:8082/admin/`.
 
-## Kubernetes
-
-Use the [example manifest](../deploy/kubernetes.yaml) with a pinned application image and shared PostgreSQL. Put the following keys in your Secret input file. Set the origin to the exact HTTPS address that your browser uses.
-
-```dotenv
-MAIL_MCP_DATABASE_URL=postgres://user:password@postgres.example.com/mail?sslmode=verify-full
-MAIL_MCP_ENCRYPTION_KEY=<base64-encoded-32-byte-key>
-MAIL_MCP_ADMIN_ORIGIN=https://mail-admin.example.com
-```
-
-```sh
-kubectl create secret generic mail-mcp-settings --from-env-file=/secure/mail-mcp.env
-kubectl apply -f deploy/kubernetes.yaml
-kubectl rollout status deployment/mail-mcp
-```
-
-Point your private HTTPS Ingress, Gateway, or reverse proxy at the `mail-mcp-admin` ClusterIP Service on port 8082. Preserve the original `Host` and `Origin` headers, and forward `/admin/` and its child routes without rewriting the path. For example, this Ingress uses an existing TLS Secret and private Ingress class in the same namespace as Mail MCP.
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: mail-mcp-admin
-spec:
-  ingressClassName: your-private-ingress-class
-  tls:
-    - hosts: [mail-admin.example.com]
-      secretName: mail-mcp-admin-tls
-  rules:
-    - host: mail-admin.example.com
-      http:
-        paths:
-          - path: /admin
-            pathType: Prefix
-            backend:
-              service:
-                name: mail-mcp-admin
-                port:
-                  name: admin
-```
-
-Once the HTTPS route is ready, issue the setup token from a terminal with access to the Deployment.
-
-```sh
-kubectl exec deploy/mail-mcp -c mail-mcp -- /mail-mcp -admin-setup
-```
-
-Open the configured HTTPS origin with `/admin/`, enter the token, and create a Passkey. Use the Passkey for subsequent sign-ins. To connect a client, generate an MCP token under **Settings**. Route the client-facing HTTPS `/mcp` separately to the `mail-mcp` Service on port 8081, preserving the `Authorization`, `Mcp-*`, and response content type headers.
-
-The token configured in the console applies across replicas. Rotating it invalidates outstanding subscriptions and confirmations tied to the previous credential. The optional `/metrics` endpoint accepts the configured bearer token.
-
 ## Client authentication and health
 
 Send `Authorization: Bearer <token>` on every HTTP MCP request, including discovery through localhost. The local `-stdio` transport provides read-only mailbox access to a trusted process. Native webhooks use HTTP transport and require a configured bearer token.
+
+Generate an MCP token under **Settings**. A client-facing HTTPS proxy routes `/mcp` to port 8081 and preserves the `Authorization`, `Mcp-*`, and response content type headers. The console token applies across replicas. Rotation invalidates outstanding subscriptions and confirmations tied to the previous credential. The optional `/metrics` endpoint accepts the same bearer token.
 
 The sample supports MCP clients that can supply a bearer token. A ChatGPT connection requiring OAuth discovery needs its own compatible deployment integration before a live subscription can be verified.
 

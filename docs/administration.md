@@ -37,6 +37,3 @@ The incoming-mail event switch is live. Disabling it pauses delivery and stops f
 ## Deploy the admin route
 
 Use the [deployment guide](deployment.md) to configure an HTTPS route to the management listener before first-time setup. Keep the management hostname private.
-
-- **Compose.** Run `docker compose -f deploy/compose.yaml exec mail /mail-mcp -admin-setup` to issue the first setup token.
-- **Kubernetes.** Run `kubectl exec deploy/mail-mcp -c mail-mcp -- /mail-mcp -admin-setup`, then enroll at `/admin/` on your configured HTTPS origin.
