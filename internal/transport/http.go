@@ -30,7 +30,6 @@ type Authenticator interface {
 func HTTP(server *mcp.Server, event RPCEvents, auth mcpauth.Auth, log *slog.Logger) http.Handler {
 	return HTTPWithAuthenticator(server, event, auth, log)
 }
-
 func HTTPWithAuthenticator(server *mcp.Server, event RPCEvents, auth Authenticator, log *slog.Logger) http.Handler {
 	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return auth.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

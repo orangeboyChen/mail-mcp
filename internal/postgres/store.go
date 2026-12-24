@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
 	"gorm.io/driver/postgres"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -22,7 +23,7 @@ import (
 
 type Store struct {
 	DB         *gorm.DB
-	OAuthGrant mcpauth.Auth
+	OAuthGrant func(context.Context, *gorm.DB, mcpauth.Identity) (bool, error)
 	pool       *sql.DB
 	seal       cipher.AEAD
 }
@@ -78,7 +79,7 @@ func migrate(db *gorm.DB) error {
 		}
 		if err := tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
 			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{},
-			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}); err != nil {
+			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}, &mcpoauth.Grant{}); err != nil {
 			return err
 		}
 		return initializeSettings(tx)

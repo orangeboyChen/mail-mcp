@@ -17,14 +17,15 @@ import (
 	"unicode/utf8"
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
 )
 
 type Config struct {
 	DatabaseURL           string
 	AdminOrigin           string
 	BearerToken           string
-	OAuthGrantStatusURL   string
-	OAuthGrantStatusToken string
+	OAuth                 mcpoauth.Config
+	MCPPublicOrigin       string
 	EventKey, ProviderKey []byte
 }
 
@@ -62,23 +63,21 @@ func Load() (Config, error) {
 	var c Config
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
 	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
+	c.MCPPublicOrigin = os.Getenv("MCP_PUBLIC_ORIGIN")
+	c.OAuth = mcpoauth.Config{Issuer: os.Getenv("OAUTH_ISSUER"), ClientID: os.Getenv("OAUTH_CLIENT_ID"),
+		ClientSecret: os.Getenv("OAUTH_CLIENT_SECRET"), Email: os.Getenv("OAUTH_ALLOWED_EMAIL")}
+	if c.MCPPublicOrigin == "" {
+		c.MCPPublicOrigin = c.AdminOrigin
+	}
+	if err := c.OAuth.Validate(c.MCPPublicOrigin); err != nil {
+		return c, err
+	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("MAIL_MCP_DATABASE_URL is required")
 	}
 	c.BearerToken = os.Getenv("MAIL_MCP_BEARER_TOKEN")
 	if c.BearerToken != "" && (len(c.BearerToken) < 32 || len(c.BearerToken) > 512 || !bearerTokenPattern.MatchString(c.BearerToken)) {
 		return c, errors.New("MAIL_MCP_BEARER_TOKEN must be a bearer token of 32 to 512 characters")
-	}
-	c.OAuthGrantStatusURL = os.Getenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL")
-	c.OAuthGrantStatusToken = os.Getenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN")
-	if c.OAuthGrantStatusURL != "" || c.OAuthGrantStatusToken != "" {
-		u, parseErr := url.Parse(c.OAuthGrantStatusURL)
-		if parseErr != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/_sidecar/grant-status" || !net.ParseIP(u.Hostname()).IsLoopback() {
-			return c, errors.New("MAIL_MCP_OAUTH_GRANT_STATUS_URL must be a loopback HTTP sidecar grant status URL")
-		}
-		if len(c.OAuthGrantStatusToken) < 32 || len(c.OAuthGrantStatusToken) > 512 || !bearerTokenPattern.MatchString(c.OAuthGrantStatusToken) || c.OAuthGrantStatusToken == c.BearerToken {
-			return c, errors.New("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN must be an independent bearer token of 32 to 512 characters")
-		}
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_ENCRYPTION_KEY"))
 	if err != nil || len(key) != 32 {

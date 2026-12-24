@@ -8,9 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +26,6 @@ func configure(t *testing.T) {
 	t.Setenv("MAIL_MCP_DATABASE_URL", "")
 	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "")
 	t.Setenv("MAIL_MCP_BEARER_TOKEN", "")
-	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL", "")
-	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN", "")
 	t.Setenv("MAIL_MCP_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 }
 
@@ -347,49 +343,45 @@ func TestEnvironmentBearerRotationAcrossReplicas(t *testing.T) {
 	g.Expect(discover(old, second)).To(Equal(401))
 }
 
-func TestOAuthGatewayStartup(t *testing.T) {
+func TestNativeOAuthStartup(t *testing.T) {
 	g := NewWithT(t)
 	configure(t)
 	t.Setenv("MAIL_MCP_DATABASE_URL", testdb.New(t))
-	const statusToken = "synthetic-gateway-status-token-123456789"
-	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+statusToken {
-			w.WriteHeader(401)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "principal": "owner", "expires_at": time.Now().Add(time.Hour)})
-	}))
-	defer status.Close()
-	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_URL", status.URL+"/_sidecar/grant-status")
-	t.Setenv("MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN", statusToken)
+	t.Setenv("MAIL_MCP_ADMIN_ORIGIN", "https://admin.example")
+	t.Setenv("MCP_PUBLIC_ORIGIN", "https://mail.example")
+	t.Setenv("OAUTH_ISSUER", "https://id.example")
+	t.Setenv("OAUTH_CLIENT_ID", "mail")
+	t.Setenv("OAUTH_CLIENT_SECRET", "synthetic")
+	t.Setenv("OAUTH_ALLOWED_EMAIL", "owner@example.com")
+	t.Setenv("MAIL_MCP_BEARER_TOKEN", "synthetic-bearer-token-0000000000000000")
 	addr := address(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, false, "", false, addr) }()
 	client := &http.Client{Timeout: time.Second}
-	g.Eventually(func() int {
-		resp, err := client.Get("http://" + addr + "/readyz")
+	get := func(path, host string) (int, string, string) {
+		req, err := http.NewRequest("GET", "http://"+addr+path, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		req.Host = host
+		resp, err := client.Do(req)
 		if err != nil {
-			return 0
+			return 0, "", ""
 		}
 		defer resp.Body.Close()
-		return resp.StatusCode
-	}).WithTimeout(5 * time.Second).Should(Equal(204))
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/mcp",
-		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`))
-	g.Expect(err).NotTo(HaveOccurred())
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set(mcpauth.PrincipalHeader, "owner")
-	req.Header.Set(mcpauth.GrantHeader, "grant")
-	resp, err := client.Do(req)
-	g.Expect(err).NotTo(HaveOccurred())
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(resp.StatusCode).To(Equal(200))
-	g.Expect(string(body)).To(ContainSubstring("serverInfo"))
+		body, err := io.ReadAll(resp.Body)
+		g.Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, string(body), resp.Header.Get("WWW-Authenticate")
+	}
+	g.Eventually(func() int { code, _, _ := get("/readyz", addr); return code }).WithTimeout(5 * time.Second).Should(Equal(204))
+	code, body, _ := get("/.well-known/oauth-authorization-server", "mail.example")
+	g.Expect(code).To(Equal(200))
+	g.Expect(body).To(ContainSubstring("https://mail.example/.idp/auth"))
+	code, _, challenge := get("/mcp", "mail.example")
+	g.Expect(code).To(Equal(401))
+	g.Expect(challenge).To(ContainSubstring("https://mail.example/.well-known/oauth-protected-resource/mcp"))
+	code, _, _ = get("/admin/api/session", "admin.example")
+	g.Expect(code).To(Equal(200))
 	cancel()
 	g.Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 }

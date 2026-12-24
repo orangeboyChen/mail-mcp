@@ -8,8 +8,11 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | `MAIL_MCP_ENCRYPTION_KEY` | Base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
 | `MAIL_MCP_BEARER_TOKEN` | HTTP MCP and metrics access token. Use 32 to 512 bearer-token characters, such as the output of `openssl rand -hex 32`. An empty value disables direct bearer HTTP MCP access. |
 | `MAIL_MCP_ADMIN_ORIGIN` | Browser-facing console origin, such as `https://mail-admin.example.com`. Defaults to `http://localhost:8081`. Use HTTPS for a custom hostname and include the port if it is nonstandard. |
-| `MAIL_MCP_OAUTH_GRANT_STATUS_URL` | Optional loopback HTTP gateway endpoint, e.g. `http://127.0.0.1:8080/_sidecar/grant-status`. |
-| `MAIL_MCP_OAUTH_GRANT_STATUS_TOKEN` | Independent secret shared with the OAuth gateway's upstream grant status endpoint. Both settings are required to enable OAuth gateway identities. |
+| `MCP_PUBLIC_ORIGIN` | Optional public HTTPS origin used for MCP OAuth. Defaults to `MAIL_MCP_ADMIN_ORIGIN`. |
+| `OAUTH_ISSUER` | Exact HTTPS OIDC issuer. |
+| `OAUTH_CLIENT_ID` | Confidential client ID issued by your identity provider. |
+| `OAUTH_CLIENT_SECRET` | Confidential client secret from the provider. |
+| `OAUTH_ALLOWED_EMAIL` | Exact verified administrator email. |
 
 Open `/admin/` on the configured origin. Mail MCP serves `/mcp` and `/admin/` on port 8081 and binds to loopback by default. [Deployment guide](deployment.md)
 

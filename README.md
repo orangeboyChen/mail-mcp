@@ -17,7 +17,7 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 1. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Set `MAIL_MCP_BEARER_TOKEN` to enable HTTP MCP. For an HTTPS console, set `MAIL_MCP_ADMIN_ORIGIN` before enrollment. [Configuration reference](docs/configuration.md)
 2. Start Mail MCP, then issue a one-time setup token with `mail-mcp -admin-setup`. Open `/admin/` on the configured origin, enter the token, and register your Passkey. The default address is `http://localhost:8081/admin/`. [Deployment guide](docs/deployment.md)
 3. Choose **Add mailbox**. Enter the provider, address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. [Mailbox authorization](docs/mailbox-oauth.md)
-4. Send `Authorization: Bearer <token>` with the configured token when connecting to `/mcp`. Use `-stdio` for local read-only clients. OAuth-capable clients can connect through a compatible gateway using the [OAuth deployment configuration](docs/deployment.md#client-authentication-and-health). [Connection diagnostics](docs/troubleshooting.md)
+4. Send `Authorization: Bearer <token>` with the configured token when connecting to `/mcp`. Use `-stdio` for local read-only clients, or configure [native OAuth](docs/deployment.md#native-mcp-oauth) to connect ChatGPT. [Connection diagnostics](docs/troubleshooting.md)
 
 ## Administration
 

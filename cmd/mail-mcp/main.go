@@ -163,10 +163,11 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	})
 	mux := http.NewServeMux()
 	var httpAuth transport.Authenticator = auth
-	if cfg.OAuthGrantStatusURL != "" {
-		proxy := mcpauth.NewProxy(cfg.OAuthGrantStatusURL, cfg.OAuthGrantStatusToken, auth, grant)
-		store.OAuthGrant = proxy.Active
-		httpAuth = proxy
+	if cfg.OAuth.Enabled() {
+		oauth := cfg.OAuth.New(cfg.MCPPublicOrigin, store.DB)
+		store.OAuthGrant = oauth.Active
+		oauth.Mount(mux)
+		httpAuth = mcpauth.Native{Direct: auth, Verify: oauth.Verify, MetadataURL: oauth.ResourceMetadataURL()}
 	}
 	mux.Handle("/mcp", transport.HTTPWithAuthenticator(mcpServer, event, httpAuth, log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
