@@ -331,7 +331,7 @@ func TestAdminSettingsAndFlowLimits(t *testing.T) {
 	}
 	_, err := New(testOrigin, nil, s.directory, check, s.oauth, s.vault)
 	g.Expect(err).To(HaveOccurred())
-	local, err := New("http://localhost:8082", store, s.directory, check, s.oauth, s.vault)
+	local, err := New("http://localhost:8081", store, s.directory, check, s.oauth, s.vault)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(local.cookieName("session")).To(Equal("mail-mcp-local-session"))
 	nonstandard, err := New("https://admin.example.invalid:8443", store, s.directory, check, s.oauth, s.vault)

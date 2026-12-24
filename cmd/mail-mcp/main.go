@@ -33,8 +33,7 @@ import (
 func main() {
 	stdio := flag.Bool("stdio", false, "Serve MCP tools over standard input and output")
 	authorize := flag.String("authorize", "", "Authorize a configured Gmail or Outlook.com mailbox")
-	container := flag.Bool("container", false, "Bind the MCP listener to the container interface on port 8081")
-	containerAdmin := flag.Bool("container-admin", false, "Bind the console to the container interface on port 8082")
+	container := flag.Bool("container", false, "Bind the HTTP listener to the container interface on port 8081")
 	setup := flag.Bool("admin-setup", false, "Issue a one-time token for the first administrator Passkey")
 	probe := flag.String("probe", "", "Check the loopback liveness or readiness endpoint")
 	flag.Parse()
@@ -45,17 +44,13 @@ func main() {
 		}
 		return
 	}
-	mcpAddress := "127.0.0.1:8081"
+	address := "127.0.0.1:8081"
 	if *container {
-		mcpAddress = "0.0.0.0:8081"
-	}
-	consoleAddress := "127.0.0.1:8082"
-	if *containerAdmin {
-		consoleAddress = "0.0.0.0:8082"
+		address = "0.0.0.0:8081"
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *stdio, *authorize, *setup, mcpAddress, consoleAddress); err != nil {
+	if err := run(ctx, *stdio, *authorize, *setup, address); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
 	}
@@ -77,7 +72,7 @@ func probeLoopback(path string) error {
 	return nil
 }
 
-func run(ctx context.Context, stdio bool, authorize string, setup bool, mcpAddress, consoleAddress string) error {
+func run(ctx context.Context, stdio bool, authorize string, setup bool, address string) error {
 	if setup && (stdio || authorize != "") {
 		return errors.New("choose a single command mode")
 	}
@@ -188,17 +183,19 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, mcpAddre
 	}
 	consoleOrigin := cfg.AdminOrigin
 	if consoleOrigin == "" {
-		_, consolePort, err := net.SplitHostPort(consoleAddress)
+		_, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return err
 		}
-		consoleOrigin = "http://localhost:" + consolePort
+		consoleOrigin = "http://localhost:" + port
 	}
 	console, err := admin.New(consoleOrigin, store, directory, imap, mailOAuth, vault)
 	if err != nil {
 		return fmt.Errorf("configure console (MAIL_MCP_ADMIN_ORIGIN): %w", err)
 	}
-	servers := []*http.Server{httpServer(mcpAddress, mux), httpServer(consoleAddress, console.Handler())}
+	adminHandler := console.Handler()
+	mux.Handle("/admin/", adminHandler)
+	mux.Handle("GET /{$}", adminHandler)
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	workers := make(chan struct{})
@@ -207,7 +204,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, mcpAddre
 		event.Run(runCtx)
 	}()
 	log.Info("MCP service started")
-	err = serve(ctx, servers)
+	err = serve(ctx, httpServer(address, mux))
 	stop()
 	<-workers
 	return err
@@ -218,28 +215,22 @@ func httpServer(address string, handler http.Handler) *http.Server {
 		WriteTimeout: 2 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 }
 
-func serve(ctx context.Context, servers []*http.Server) error {
-	result := make(chan error, len(servers))
-	for _, server := range servers {
-		go func() { result <- server.ListenAndServe() }()
-	}
-	var err error
+func serve(ctx context.Context, server *http.Server) error {
+	result := make(chan error, 1)
+	go func() { result <- server.ListenAndServe() }()
 	select {
-	case err = <-result:
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	case <-ctx.Done():
 	}
 	drain, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	for _, server := range servers {
-		if failure := server.Shutdown(drain); failure != nil {
-			_ = server.Close()
-			if err == nil {
-				err = failure
-			}
-		}
+	if err := server.Shutdown(drain); err != nil {
+		_ = server.Close()
+		return err
 	}
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return nil
 }

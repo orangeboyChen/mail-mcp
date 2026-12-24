@@ -13,7 +13,7 @@ go run ./cmd/mail-mcp -admin-setup
 go run ./cmd/mail-mcp
 ```
 
-The setup command prints a one-time token that expires after 15 minutes. Open `/admin/` on the configured origin, enter the token, and register a Passkey. The default address is `http://localhost:8082/admin/`. Registration consumes the token in PostgreSQL and closes initial setup. Subsequent visits use the Passkey button without a username or password. Add a backup Passkey from an authenticated session. WebAuthn credentials are bound to the chosen admin hostname, so choose the production origin before enrollment.
+The setup command prints a one-time token that expires after 15 minutes. Open `/admin/` on the configured origin, enter the token, and register a Passkey. The default address is `http://localhost:8081/admin/`. Registration consumes the token in PostgreSQL and closes initial setup. Subsequent visits use the Passkey button without a username or password. Add a backup Passkey from an authenticated session. WebAuthn credentials are bound to the chosen admin hostname, so choose the production origin before enrollment.
 
 Login sessions expire after eight hours. Authentication challenges expire after five minutes and are single-use. Sessions and challenges live in PostgreSQL, so changing replicas does not interrupt an active flow. Sign out invalidates the session in the database.
 

@@ -1,17 +1,17 @@
 # Deployment
 
-Mail MCP runs as one service with a separate Passkey console and shared PostgreSQL. Before enrolling the administrator, set `MAIL_MCP_ADMIN_ORIGIN` to the HTTPS origin your browser uses for the console, such as `https://mail-admin.example.com`. The configured origin is used for Passkey verification and the provider OAuth callback URL.
+Mail MCP runs as one service with a built-in Passkey console and shared PostgreSQL. Before enrolling the administrator, set `MAIL_MCP_ADMIN_ORIGIN` to the HTTPS origin your browser uses for the console, such as `https://mail-admin.example.com`. The configured origin is used for Passkey verification and the provider OAuth callback URL.
 
 ## Docker Compose
 
-Copy [.env.example](../.env.example) to `.env`. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Generate the encryption key with `openssl rand -base64 32` and keep it stable across replicas and restarts. Set `MAIL_MCP_ADMIN_ORIGIN` for an HTTPS console. Compose publishes MCP port 8081 and management port 8082 on host loopback.
+Copy [.env.example](../.env.example) to `.env`. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. Generate the encryption key with `openssl rand -base64 32` and keep it stable across replicas and restarts. Set `MAIL_MCP_ADMIN_ORIGIN` for an HTTPS console. Compose publishes port 8081 on host loopback.
 
 ```sh
 docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml exec mail /mail-mcp -admin-setup
 ```
 
-The setup command prints a one-time token to your terminal. Paste it into the console and create a Passkey within 15 minutes. For local access with the default origin, open `http://localhost:8082/admin/`.
+The setup command prints a one-time token to your terminal. Paste it into the console and create a Passkey within 15 minutes. For local access with the default origin, open `http://localhost:8081/admin/`.
 
 ## Client authentication and health
 

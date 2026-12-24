@@ -6,9 +6,9 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | --- | --- |
 | `MAIL_MCP_DATABASE_URL` | PostgreSQL URL. Use TLS with certificate verification across networks. |
 | `MAIL_MCP_ENCRYPTION_KEY` | Base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
-| `MAIL_MCP_ADMIN_ORIGIN` | Browser-facing console origin, such as `https://mail-admin.example.com`. Defaults to `http://localhost:8082`. Use HTTPS for a custom hostname and include the port if it is nonstandard. |
+| `MAIL_MCP_ADMIN_ORIGIN` | Browser-facing console origin, such as `https://mail-admin.example.com`. Defaults to `http://localhost:8081`. Use HTTPS for a custom hostname and include the port if it is nonstandard. |
 
-Open `/admin/` on the configured origin. The MCP and console listeners use ports 8081 and 8082 respectively and bind to loopback by default. The deployment examples set the bindings needed by containers. [Deployment guide](deployment.md)
+Open `/admin/` on the configured origin. Mail MCP serves `/mcp` and `/admin/` on port 8081 and binds to loopback by default. [Deployment guide](deployment.md)
 
 ## Service settings
 

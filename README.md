@@ -15,7 +15,7 @@ Configure any mix of provider accounts in one instance. Each account has a stabl
 | Outlook.com, Hotmail, and Live.com | `outlook.office365.com:993` | `smtp-mail.outlook.com:587`, required STARTTLS | Delegated OAuth through the Microsoft personal-account endpoint. |
 
 1. Set `MAIL_MCP_DATABASE_URL` and `MAIL_MCP_ENCRYPTION_KEY`. For an HTTPS console, set `MAIL_MCP_ADMIN_ORIGIN` before enrollment. [Configuration reference](docs/configuration.md)
-2. Start Mail MCP, then issue a one-time setup token with `mail-mcp -admin-setup`. Open `/admin/` on the configured origin, enter the token, and register your Passkey. The default address is `http://localhost:8082/admin/`. [Deployment guide](docs/deployment.md)
+2. Start Mail MCP, then issue a one-time setup token with `mail-mcp -admin-setup`. Open `/admin/` on the configured origin, enter the token, and register your Passkey. The default address is `http://localhost:8081/admin/`. [Deployment guide](docs/deployment.md)
 3. Choose **Add mailbox**. Enter the provider, address, and provider credentials. Use **Authorize mailbox** for Gmail or Outlook OAuth. [Mailbox authorization](docs/mailbox-oauth.md)
 4. Open **Settings** in the console, generate a token, and use it to connect to `/mcp`. Use `-stdio` for local read-only clients. [Connection diagnostics](docs/troubleshooting.md)
 

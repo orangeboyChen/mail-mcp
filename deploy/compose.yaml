@@ -2,14 +2,13 @@ services:
   mail:
     build:
       context: ..
-    command: ["-container", "-container-admin"]
+    command: ["-container"]
     environment:
       MAIL_MCP_DATABASE_URL: ${MAIL_MCP_DATABASE_URL:?Set a PostgreSQL URL reachable by the container}
       MAIL_MCP_ENCRYPTION_KEY: ${MAIL_MCP_ENCRYPTION_KEY:?Set a base64-encoded 32-byte encryption key}
       MAIL_MCP_ADMIN_ORIGIN: ${MAIL_MCP_ADMIN_ORIGIN:-}
     ports:
       - "127.0.0.1:8081:8081"
-      - "127.0.0.1:8082:8082"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
