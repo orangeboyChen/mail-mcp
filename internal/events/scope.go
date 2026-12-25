@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
-	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
 	"gorm.io/gorm"
 )
@@ -64,7 +63,7 @@ func (s *Service) syncScopes(ctx context.Context) error {
 			return err
 		}
 		for _, sub := range subs {
-			if _, authorized := a.Access[mcpauth.AccessPrincipal(sub.Principal)]; !authorized {
+			if _, authorized := a.Access[sub.Principal]; !authorized {
 				continue
 			}
 			attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -128,7 +127,7 @@ func (s *Service) syncTarget(ctx context.Context, id string, t postgres.Target) 
 		if err != nil {
 			return err
 		}
-		if _, ok := rec.Account.Access[mcpauth.AccessPrincipal(sub.Principal)]; !ok || !slices.Contains(rec.Account.NotificationFolders(f.Folder), t.Folder) {
+		if _, ok := rec.Account.Access[sub.Principal]; !ok || !slices.Contains(rec.Account.NotificationFolders(f.Folder), t.Folder) {
 			return nil
 		}
 		if err := s.Store.AddTargets(ctx, tx, id, []postgres.Baseline{baseline}); err != nil {

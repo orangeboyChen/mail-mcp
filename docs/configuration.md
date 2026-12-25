@@ -8,11 +8,6 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | `MAIL_MCP_ENCRYPTION_KEY` | Base64 encoding of 32 random bytes. Keep it stable across replicas and restarts. Mail MCP derives separate keys for mailbox credentials and webhook secrets. |
 | `MAIL_MCP_BEARER_TOKEN` | HTTP MCP and metrics access token. Use 32 to 512 bearer-token characters, such as the output of `openssl rand -hex 32`. An empty value disables direct bearer HTTP MCP access. |
 | `MAIL_MCP_ADMIN_ORIGIN` | Browser-facing console origin, such as `https://mail-admin.example.com`. Defaults to `http://localhost:8081`. Use HTTPS for a custom hostname and include the port if it is nonstandard. |
-| `MCP_PUBLIC_ORIGIN` | Optional public HTTPS origin used for MCP OAuth. Defaults to `MAIL_MCP_ADMIN_ORIGIN`. |
-| `OAUTH_ISSUER` | Exact HTTPS OIDC issuer. |
-| `OAUTH_CLIENT_ID` | Confidential client ID issued by your identity provider. |
-| `OAUTH_CLIENT_SECRET` | Confidential client secret from the provider. |
-| `OAUTH_ALLOWED_EMAIL` | Exact verified administrator email. |
 | `MAIL_MCP_EVENT_SOURCE` | Default push strategy, either `auto`, `imap-idle`, or `eas`. Defaults to `auto`, which prefers IMAP IDLE and can switch to a configured ActiveSync endpoint. |
 | `MAIL_MCP_POLLING_FALLBACK` | Permit IMAP polling when push is unavailable. Defaults to `false`. |
 | `MAIL_MCP_POLL_INTERVAL` | Interval for per-mailbox IMAP polling and the service-wide polling fallback. Defaults to `1m`. |

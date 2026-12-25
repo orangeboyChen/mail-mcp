@@ -19,14 +19,11 @@ import (
 	"unicode/utf8"
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
-	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 type Config struct {
 	DatabaseURL, AdminOrigin, BearerToken string
-	OAuth                                 mcpoauth.Config
-	MCPPublicOrigin                       string
 	EventKey, ProviderKey                 []byte
 	Source                                string
 	LogLevel                              slog.Level
@@ -70,15 +67,6 @@ func Load() (Config, error) {
 	var c Config
 	c.DatabaseURL = os.Getenv("MAIL_MCP_DATABASE_URL")
 	c.AdminOrigin = os.Getenv("MAIL_MCP_ADMIN_ORIGIN")
-	c.MCPPublicOrigin = os.Getenv("MCP_PUBLIC_ORIGIN")
-	c.OAuth = mcpoauth.Config{Issuer: os.Getenv("OAUTH_ISSUER"), ClientID: os.Getenv("OAUTH_CLIENT_ID"),
-		ClientSecret: os.Getenv("OAUTH_CLIENT_SECRET"), Email: os.Getenv("OAUTH_ALLOWED_EMAIL")}
-	if c.MCPPublicOrigin == "" {
-		c.MCPPublicOrigin = c.AdminOrigin
-	}
-	if err := c.OAuth.Validate(c.MCPPublicOrigin); err != nil {
-		return c, err
-	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("MAIL_MCP_DATABASE_URL is required")
 	}

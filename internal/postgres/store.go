@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
-	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
 	"gorm.io/driver/postgres"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -22,10 +21,9 @@ import (
 )
 
 type Store struct {
-	DB         *gorm.DB
-	OAuthGrant func(context.Context, *gorm.DB, mcpauth.Identity) (bool, error)
-	pool       *sql.DB
-	seal       cipher.AEAD
+	DB   *gorm.DB
+	pool *sql.DB
+	seal cipher.AEAD
 }
 
 func connect(ctx context.Context, url string) (*gorm.DB, error) {
@@ -77,9 +75,10 @@ func migrate(db *gorm.DB) error {
 		if err := Lock(tx, "schema"); err != nil {
 			return err
 		}
-		if err := tx.AutoMigrate(&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
+		models := []any{&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
 			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{},
-			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}, &mcpoauth.Grant{}); err != nil {
+			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}}
+		if err := tx.AutoMigrate(models...); err != nil {
 			return err
 		}
 		return initializeSettings(tx)
