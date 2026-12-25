@@ -86,12 +86,6 @@ func (s *Store) Active(ctx context.Context, id mcpauth.Identity) (bool, error) {
 }
 
 func (s *Store) ActiveTx(ctx context.Context, tx *gorm.DB, id mcpauth.Identity) (bool, error) {
-	if mcpauth.IsOAuthGrant(id) {
-		if s.OAuthGrant == nil {
-			return false, nil
-		}
-		return s.OAuthGrant(ctx, tx, id)
-	}
 	if id.Principal != mcpauth.DirectPrincipal || id.Grant == "" {
 		return false, nil
 	}

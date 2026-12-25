@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
-	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
 	"gorm.io/driver/postgres"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -22,10 +21,9 @@ import (
 )
 
 type Store struct {
-	DB         *gorm.DB
-	OAuthGrant func(context.Context, *gorm.DB, mcpauth.Identity) (bool, error)
-	pool       *sql.DB
-	seal       cipher.AEAD
+	DB   *gorm.DB
+	pool *sql.DB
+	seal cipher.AEAD
 }
 
 func connect(ctx context.Context, url string) (*gorm.DB, error) {
@@ -38,10 +36,6 @@ func connect(ctx context.Context, url string) (*gorm.DB, error) {
 }
 
 func Open(ctx context.Context, url string, max int, key []byte) (*Store, error) {
-	return OpenWithNativeOAuth(ctx, url, max, key, true)
-}
-
-func OpenWithNativeOAuth(ctx context.Context, url string, max int, key []byte, nativeOAuth bool) (*Store, error) {
 	db, err := connect(ctx, url)
 	if err != nil {
 		return nil, err
@@ -53,7 +47,7 @@ func OpenWithNativeOAuth(ctx context.Context, url string, max int, key []byte, n
 	pool.SetMaxOpenConns(max)
 	pool.SetMaxIdleConns(max)
 	s := &Store{DB: db.WithContext(context.Background()), pool: pool}
-	if err := migrate(db, nativeOAuth); err != nil {
+	if err := migrate(db); err != nil {
 		pool.Close()
 		return nil, errors.New("cannot migrate PostgreSQL schema")
 	}
@@ -70,7 +64,7 @@ func OpenWithNativeOAuth(ctx context.Context, url string, max int, key []byte, n
 func (s *Store) Close() error                   { return s.pool.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.pool.PingContext(ctx) }
 
-func migrate(db *gorm.DB, nativeOAuth bool) error {
+func migrate(db *gorm.DB) error {
 	m := db.Migrator()
 	if !m.HasTable(&transactionLock{}) {
 		if err := m.CreateTable(&transactionLock{}); err != nil && !m.HasTable(&transactionLock{}) {
@@ -84,9 +78,6 @@ func migrate(db *gorm.DB, nativeOAuth bool) error {
 		models := []any{&Subscription{}, &targetRow{}, &checkpointRow{}, &outboxRow{},
 			&suppressionRow{}, &confirmationRow{}, &providerToken{}, &mailboxRow{},
 			&AdminBootstrap{}, &AdminPasskey{}, &AdminSession{}, &AdminFlow{}, &settingsRow{}, &tokenRow{}}
-		if nativeOAuth {
-			models = append(models, &mcpoauth.Grant{})
-		}
 		if err := tx.AutoMigrate(models...); err != nil {
 			return err
 		}

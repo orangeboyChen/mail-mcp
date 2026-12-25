@@ -28,7 +28,6 @@ import (
 	"github.com/orangeboyChen/mail-mcp/internal/smtpmail"
 	"github.com/orangeboyChen/mail-mcp/internal/transport"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
-	"gorm.io/gorm"
 )
 
 func main() {
@@ -86,7 +85,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	store, err := postgres.OpenWithNativeOAuth(startup, cfg.DatabaseURL, cfg.DBConnections, cfg.EventKey, !cfg.Sidecar.Enabled())
+	store, err := postgres.Open(startup, cfg.DatabaseURL, cfg.DBConnections, cfg.EventKey)
 	if err != nil {
 		return err
 	}
@@ -148,20 +147,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 		return store.Active(ctx, id)
 	})
 	mux := http.NewServeMux()
-	var httpAuth transport.Authenticator = auth
-	if cfg.Sidecar.Enabled() {
-		sidecar := mcpauth.Sidecar{Config: cfg.Sidecar, Status: cfg.SidecarStatus, Direct: auth}
-		store.OAuthGrant = func(ctx context.Context, _ *gorm.DB, id mcpauth.Identity) (bool, error) {
-			return sidecar.Active(ctx, id)
-		}
-		httpAuth = sidecar
-	} else if cfg.OAuth.Enabled() {
-		oauth := cfg.OAuth.New(cfg.MCPPublicOrigin, store.DB)
-		store.OAuthGrant = oauth.Active
-		oauth.Mount(mux)
-		httpAuth = mcpauth.Native{Direct: auth, Verify: oauth.Verify, MetadataURL: oauth.ResourceMetadataURL()}
-	}
-	mux.Handle("/mcp", transport.HTTPWithAuthenticator(mcpServer, event, httpAuth, log))
+	mux.Handle("/mcp", transport.HTTP(mcpServer, event, auth, log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		check, stop := context.WithTimeout(r.Context(), 2*time.Second)

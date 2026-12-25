@@ -93,7 +93,7 @@ func (s *Service) account(ctx context.Context, q *gorm.DB, principal, id string)
 	}
 	for _, a := range accounts {
 		if a.ID == id {
-			_, ok := a.Access[mcpauth.AccessPrincipal(principal)]
+			_, ok := a.Access[principal]
 			return a, ok, nil
 		}
 	}
@@ -105,7 +105,7 @@ func available(id mcpauth.Identity, accounts []mail.Account) bool {
 		return false
 	}
 	for _, a := range accounts {
-		if _, ok := a.Access[mcpauth.AccessPrincipal(id.Principal)]; ok {
+		if _, ok := a.Access[id.Principal]; ok {
 			return true
 		}
 	}
@@ -168,7 +168,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 	}
 	var accounts []mail.Account
 	for _, a := range all {
-		if _, ok := a.Access[mcpauth.AccessPrincipal(id.Principal)]; ok && (p.Arguments.Account == "" || p.Arguments.Account == a.ID) {
+		if _, ok := a.Access[id.Principal]; ok && (p.Arguments.Account == "" || p.Arguments.Account == a.ID) {
 			accounts = append(accounts, a)
 		}
 	}
@@ -303,7 +303,7 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 				if err != nil {
 					return err
 				}
-				_, allowed := record.Account.Access[mcpauth.AccessPrincipal(id.Principal)]
+				_, allowed := record.Account.Access[id.Principal]
 				if !allowed || !slices.Equal(folders, record.Account.NotificationFolders(p.Arguments.Folder)) {
 					problem = rpcError(-32602, "Mailbox notifications changed; retry the subscription")
 					return nil
@@ -381,9 +381,7 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		}
 		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
 		if err != nil {
-			if mcpauth.IsSidecarGrant(d.Identity()) {
-				return s.Store.Postpone(ctx, tx, d, time.Minute)
-			}
+
 			return err
 		}
 		a, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
@@ -416,22 +414,6 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 				return err
 			}
 			keys = append(keys, previous)
-		}
-		if mcpauth.IsSidecarGrant(d.Identity()) {
-			// Mailbox access may take time. Check the live family again
-			// immediately before making the public callback.
-			active, err = s.Store.ActiveTx(ctx, tx, d.Identity())
-			if err != nil {
-				return s.Store.Postpone(ctx, tx, d, time.Minute)
-			}
-			a, allowed, err := s.account(ctx, tx, d.Principal, d.Account)
-			if err != nil {
-				return err
-			}
-			if !active || !allowed || len(a.NotificationFolders(d.Folder)) == 0 {
-				s.Dropped.Add(1)
-				return s.Store.Finish(ctx, tx, d, 0)
-			}
 		}
 		out := s.post(ctx, "delivery", d.Subscription, d.EventID, keys, d.Body, "")
 		if ctx.Err() != nil {

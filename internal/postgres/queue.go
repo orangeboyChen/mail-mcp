@@ -224,17 +224,6 @@ func (s *Store) Finish(ctx context.Context, tx *gorm.DB, d Delivery, delay time.
 	return db.Delete(&outboxRow{}).Error
 }
 
-// Postpone retries after an authorization service outage without consuming a
-// callback attempt.
-func (s *Store) Postpone(ctx context.Context, tx *gorm.DB, d Delivery, delay time.Duration) error {
-	now, err := databaseTime(tx.WithContext(ctx))
-	if err != nil {
-		return err
-	}
-	return tx.WithContext(ctx).Model(&outboxRow{}).Where(Eq("sub_id", d.ID), Eq("event_id", d.EventID)).
-		Update("next_attempt", now.Add(delay)).Error
-}
-
 func (s *Store) QueueStats(ctx context.Context) (subscriptions, queue int, lag float64, err error) {
 	db := s.DB.WithContext(ctx)
 	var count int64
