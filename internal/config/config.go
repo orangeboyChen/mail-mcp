@@ -20,12 +20,15 @@ import (
 
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mcpoauth"
+	"github.com/orangeboyChen/mail-mcp/internal/mcpsidecar"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
 type Config struct {
 	DatabaseURL, AdminOrigin, BearerToken string
 	OAuth                                 mcpoauth.Config
+	Sidecar                               mcpsidecar.Config
+	SidecarStatus                         mcpsidecar.Status
 	MCPPublicOrigin                       string
 	EventKey, ProviderKey                 []byte
 	Source                                string
@@ -85,6 +88,23 @@ func Load() (Config, error) {
 	c.BearerToken = os.Getenv("MAIL_MCP_BEARER_TOKEN")
 	if c.BearerToken != "" && (len(c.BearerToken) < 32 || len(c.BearerToken) > 512 || !bearerTokenPattern.MatchString(c.BearerToken)) {
 		return c, errors.New("MAIL_MCP_BEARER_TOKEN must be a bearer token of 32 to 512 characters")
+	}
+	var err error
+	c.Sidecar, err = mcpsidecar.FromEnv(os.Getenv)
+	if err != nil {
+		return c, err
+	}
+	if c.Sidecar.Enabled() {
+		if c.OAuth.Enabled() {
+			return c, errors.New("remove native OAUTH_* settings in sidecar mode")
+		}
+		if err := c.Sidecar.CheckKey(c.BearerToken); err != nil {
+			return c, err
+		}
+		c.SidecarStatus, err = c.Sidecar.Status(os.Getenv)
+		if err != nil {
+			return c, err
+		}
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(os.Getenv("MAIL_MCP_ENCRYPTION_KEY"))
 	if err != nil || len(key) != 32 {

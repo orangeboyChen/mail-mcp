@@ -7,13 +7,17 @@ import (
 )
 
 func AccessPrincipal(principal string) string {
-	if strings.HasPrefix(principal, "oauth:") {
+	if strings.HasPrefix(principal, "oauth:") || strings.HasPrefix(principal, "sidecar:") {
 		return DirectPrincipal
 	}
 	return principal
 }
 
-func IsOAuthGrant(id Identity) bool { return strings.HasPrefix(id.Grant, "oauth:") }
+func IsOAuthGrant(id Identity) bool {
+	return strings.HasPrefix(id.Grant, "oauth:") || IsSidecarGrant(id)
+}
+
+func IsSidecarGrant(id Identity) bool { return strings.HasPrefix(id.Grant, "sidecar:") }
 
 type Native struct {
 	Direct      Auth

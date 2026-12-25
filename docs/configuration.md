@@ -45,3 +45,38 @@ Use **Add mailbox** in the console. The server generates the stable account ID. 
 - Select **IMAP IDLE** for Aliyun Mail if you want to override the service default. The console selects **IMAP polling** (`event_source: polling`) for new NetEase mailboxes. This mailbox setting uses `MAIL_MCP_POLL_INTERVAL` independently of `MAIL_MCP_POLLING_FALLBACK`.
 
 The download ceiling is 8 MiB of raw MIME and 2 MiB for a decoded attachment. The webhook ceiling is 256 KiB for the signed request body. Mail is read directly from the provider.
+
+
+## MCP authentication sidecar
+
+Route the public MCP endpoint and its OAuth discovery, authorization, token
+and client registration endpoints to [mcp-auth-sidecar](https://github.com/orangeboyChen/mcp-auth-sidecar).
+Direct the sidecar upstream to this application's private `/mcp` endpoint.
+Keep any non-MCP routes on their existing handlers.
+
+Set `MCP_SIDECAR_UPSTREAM_TOKEN` to a fresh secret of 32 or more bearer
+characters and set the same value as `UPSTREAM_AUTH_TOKEN` on the sidecar.
+Choose a different secret for each service, separate from its API key.
+Set `MCP_SIDECAR_PRINCIPAL` to the exact escaped owner principal returned
+by the sidecar, for example `local:owner` for an explicitly configured local
+login. For OIDC the value is Go `url.PathEscape("oidc:" + issuer + "\n" + subject)`,
+using the configured OIDC issuer and its verified subject. The configured
+principal is the only OAuth identity that can use this service.
+
+Remove the native MCP `OAUTH_*` settings from the business container.
+Keep `MAIL_MCP_BEARER_TOKEN` for existing direct API-key clients. If clients reach
+the service through the sidecar, use `Mcp-Api-Key` for that same key instead
+of an OAuth bearer token. OAuth metadata is served by the sidecar.
+
+Set `MCP_SIDECAR_GRANT_STATUS_URL` to the private status endpoint
+(for example, `http://127.0.0.1:8080/_sidecar/grant-status`) and set
+`MCP_SIDECAR_GRANT_STATUS_TOKEN` to the sidecar's independent
+`UPSTREAM_GRANT_STATUS_TOKEN`. Mail uses this endpoint for event authorization.
+
+Keep the business DSN, encryption key, mailboxes, provider OAuth tokens, admin Passkeys, confirmation and event tables. The explicitly configured owner retains the existing mailbox ACL. The OAuth grant and direct API key remain separate confirmation and subscription identities. Keep the existing callback CIDR policy.
+
+Reauthorize the MCP connection after cutover. Recreate and verify OAuth event subscriptions for the new grant. The old native table
+`mail_mcp_oauth_grants` stays in the previous database for rollback. To roll back,
+restore the former OAuth routing and configuration with their prior database
+before reconnecting clients. For the shared database and cleanup sequence,
+see the sidecar deployment guide.

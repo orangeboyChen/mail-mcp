@@ -181,8 +181,8 @@ func TestEnvironmentTemplateMatchesSupportedSettings(t *testing.T) {
 	template, err := os.ReadFile("../../.env.example")
 	g.Expect(err).NotTo(HaveOccurred())
 	settings := map[string]bool{}
-	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_|OAUTH_|MCP_PUBLIC_)[A-Z_]+)"`)
-	for _, file := range []string{"config.go", "settings.go"} {
+	names := regexp.MustCompile(`"((?:MAIL_MCP_|MCP_EVENTS_|OAUTH_|MCP_PUBLIC_|MCP_SIDECAR_)[A-Z_]+)"`)
+	for _, file := range []string{"config.go", "settings.go", "../mcpsidecar/identity.go", "../mcpsidecar/status.go"} {
 		source, err := os.ReadFile(file)
 		g.Expect(err).NotTo(HaveOccurred())
 		for _, match := range names.FindAllSubmatch(source, -1) {

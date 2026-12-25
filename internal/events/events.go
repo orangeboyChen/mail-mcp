@@ -375,15 +375,22 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 		if !enabled {
 			return errPaused
 		}
+		if time.Now().After(d.Expires) || time.Since(d.Created) > 24*time.Hour {
+			s.Dropped.Add(1)
+			return s.Store.Finish(ctx, tx, d, 0)
+		}
 		active, err := s.Store.ActiveTx(ctx, tx, d.Identity())
 		if err != nil {
+			if mcpauth.IsSidecarGrant(d.Identity()) {
+				return s.Store.Postpone(ctx, tx, d, time.Minute)
+			}
 			return err
 		}
 		a, authorized, err := s.account(ctx, tx, d.Principal, d.Account)
 		if err != nil {
 			return err
 		}
-		if !active || !authorized || len(a.NotificationFolders(d.Folder)) == 0 || time.Now().After(d.Expires) || time.Since(d.Created) > 24*time.Hour {
+		if !active || !authorized || len(a.NotificationFolders(d.Folder)) == 0 {
 			s.Dropped.Add(1)
 			return s.Store.Finish(ctx, tx, d, 0)
 		}
@@ -409,6 +416,22 @@ func (s *Service) Deliver(ctx context.Context) (bool, error) {
 				return err
 			}
 			keys = append(keys, previous)
+		}
+		if mcpauth.IsSidecarGrant(d.Identity()) {
+			// Mailbox access may take time. Check the live family again
+			// immediately before making the public callback.
+			active, err = s.Store.ActiveTx(ctx, tx, d.Identity())
+			if err != nil {
+				return s.Store.Postpone(ctx, tx, d, time.Minute)
+			}
+			a, allowed, err := s.account(ctx, tx, d.Principal, d.Account)
+			if err != nil {
+				return err
+			}
+			if !active || !allowed || len(a.NotificationFolders(d.Folder)) == 0 {
+				s.Dropped.Add(1)
+				return s.Store.Finish(ctx, tx, d, 0)
+			}
 		}
 		out := s.post(ctx, "delivery", d.Subscription, d.EventID, keys, d.Body, "")
 		if ctx.Err() != nil {

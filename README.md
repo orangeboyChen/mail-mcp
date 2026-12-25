@@ -77,3 +77,5 @@ docker rm -f mail-mcp-test
 ```
 
 CI runs the source checks and native container smoke tests on Linux AMD64 and ARM64. The manual release workflow validates semver and runs the same checks before publishing the architecture digests, final GHCR manifest, and GitHub release.
+
+For cutover, see [MCP authentication sidecar](docs/configuration.md#mcp-authentication-sidecar).
