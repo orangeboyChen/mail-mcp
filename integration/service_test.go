@@ -1477,3 +1477,152 @@ func TestFetchSizeOverMCP(t *testing.T) {
 		})
 	}
 }
+
+// rangeFetch serves synthetic Outlook-like size estimates independently from
+// the real body and can deliberately truncate the initial FETCH response.
+// Subsequent FETCH responses use their requested offsets and sizes.
+type rangeFetch struct {
+	imapserver.Session
+	raw                  string
+	reported, firstLimit int64
+	fault                string
+}
+
+func (s rangeFetch) Fetch(w *imapserver.FetchWriter, set imap.NumSet, opts *imap.FetchOptions) error {
+	if len(opts.BodySection) == 0 {
+		return s.Session.Fetch(w, set, opts)
+	}
+	section := opts.BodySection[0]
+	partial := *section.Partial
+	start := min(partial.Offset, int64(len(s.raw)))
+	end := min(start+partial.Size, int64(len(s.raw)))
+	if opts.RFC822Size && s.firstLimit != 0 {
+		end = min(end, s.firstLimit)
+	}
+	resp := w.CreateMessage(1)
+	uid := imap.UID(1)
+	if !opts.RFC822Size && s.fault == "wrong UID" {
+		uid = 2
+	}
+	resp.WriteUID(uid)
+	if opts.RFC822Size {
+		resp.WriteRFC822Size(s.reported)
+	}
+	if !opts.RFC822Size && s.fault == "wrong offset" {
+		partial.Offset++
+		section = &imap.FetchItemBodySection{Peek: true, Partial: &partial}
+	}
+	if opts.RFC822Size || (s.fault != "missing range" && !(s.fault == "missing EOF" && partial.Offset >= int64(len(s.raw)))) {
+		body := s.raw[start:end]
+		if !opts.RFC822Size && partial.Offset >= int64(len(s.raw)) {
+			switch s.fault {
+			case "oversized EOF":
+				body = "xx"
+			case "nonempty EOF":
+				body = "x"
+			}
+		}
+		if !opts.RFC822Size && s.fault == "changed tail" && len(body) != 0 {
+			body = "!" + body[1:]
+		}
+		literal := resp.WriteBodySection(section, int64(len(body)))
+		if _, err := io.WriteString(literal, body); err != nil {
+			return err
+		}
+		if err := literal.Close(); err != nil {
+			return err
+		}
+	}
+	if err := resp.Close(); err != nil {
+		return err
+	}
+	if !opts.RFC822Size && (s.fault == "rejected range" || (s.fault == "rejected EOF" && partial.Offset >= int64(len(s.raw)))) {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "synthetic rejection"}
+	}
+	return nil
+}
+
+func TestOutlookEstimatedFetchSizeOverMCP(t *testing.T) {
+	const html = "<p>Synthetic</p>"
+	const raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" +
+		"Content-Type: text/html\r\n\r\n" + html + "\r\n--b\r\n" +
+		"Content-Disposition: attachment; filename=sample.txt\r\n\r\nabc\r\n--b--\r\n"
+	completeRaw := raw + strings.Repeat("epilogue ", 40)
+	size := int64(len(completeRaw))
+	incomplete := strings.TrimSuffix(raw, "--b--\r\n") + "--b\r\nContent-Disposition: attachment; filename=unfinished.bin\r\n\r\nunfinished"
+	for _, tc := range []struct {
+		name, provider, literal, fault string
+		reported, firstLimit, limit    int64
+		wantErr                        string
+	}{
+		{"confirmed short Outlook overestimate", mail.ProviderOutlook, raw, "", int64(len(raw)) * 4, 0, int64(len(raw)) * 4, ""},
+		{"confirmed Outlook overestimate", mail.ProviderOutlook, completeRaw, "", size * 4, 0, size * 4, ""},
+		{"generic provider unchanged", mail.ProviderGeneric, completeRaw, "", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"genuine short read despite valid MIME prefix", mail.ProviderOutlook, completeRaw + "more bytes", "", size + 10, size, size + 10, "fetch: size mismatch"},
+		{"genuine premature multipart end", mail.ProviderOutlook, completeRaw, "", size, int64(len(raw)) - 8, size, "fetch: size mismatch"},
+		{"independent EOF but incomplete MIME", mail.ProviderOutlook, incomplete, "", int64(len(incomplete)) * 4, 0, int64(len(incomplete)) * 4, "fetch: size mismatch"},
+		{"wrong offset", mail.ProviderOutlook, completeRaw, "wrong offset", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"wrong UID", mail.ProviderOutlook, completeRaw, "wrong UID", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"missing range", mail.ProviderOutlook, completeRaw, "missing range", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"missing explicit EOF", mail.ProviderOutlook, completeRaw, "missing EOF", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"oversized EOF", mail.ProviderOutlook, completeRaw, "oversized EOF", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"nonempty EOF", mail.ProviderOutlook, completeRaw, "nonempty EOF", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"rejected EOF", mail.ProviderOutlook, completeRaw, "rejected EOF", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"changed tail", mail.ProviderOutlook, completeRaw, "changed tail", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"rejected range", mail.ProviderOutlook, completeRaw, "rejected range", size * 4, 0, size * 4, "fetch: size mismatch"},
+		{"reported limit remains enforced", mail.ProviderOutlook, completeRaw, "", size * 4, 0, size * 3, mail.ErrTooLarge.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			a, account, u := mockIMAP(t, imap.CapSet{imap.CapIMAP4rev1: {}}, func(session imapserver.Session) imapserver.Session {
+				return rangeFetch{Session: session, raw: tc.literal, reported: tc.reported, firstLimit: tc.firstLimit, fault: tc.fault}
+			})
+			account.Provider = tc.provider
+			a.MaxMessage = tc.limit
+			row := inbound(t, u, "INBOX", "sample", "Synthetic")
+			loc := mail.Location{Account: account.ID, Folder: "INBOX", Epoch: row.UIDValidity, UID: uint32(row.UID)}
+			svc := &app.Service{Accounts: []mail.Account{account}, Mailbox: a}
+			// Exercise the real MCP bearer authentication middleware with a
+			// synthetic, in-memory grant; no external accounts are contacted.
+			auth := func(_ context.Context, id mcpauth.Identity) (bool, error) {
+				return id.Grant == grant, nil
+			}
+			gw := mcpEndpoint(t, transport.HTTP(transport.Server(svc), nil, auth, slog.New(slog.NewTextHandler(io.Discard, nil))))
+			for _, name := range []string{"read_message", "list_attachments", "download_attachment"} {
+				args := map[string]any{"message_id": loc.ID()}
+				if name == "download_attachment" {
+					args["part"] = 1
+				}
+				resp := rpc(t, gw.Client(), gw.URL+"/mcp", "tools/call", map[string]any{
+					"name": name, "arguments": args,
+					"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}},
+				}, true)
+				var result struct {
+					Error bool `json:"isError"`
+					Data  struct {
+						HTML        string            `json:"html"`
+						Attachments []mail.Attachment `json:"attachments"`
+						Base64      string            `json:"base64"`
+						Incomplete  bool              `json:"mime_incomplete"`
+					} `json:"structuredContent"`
+				}
+				g.Expect(json.Unmarshal(resp["result"], &result)).To(Succeed())
+				g.Expect(result.Error).To(Equal(tc.wantErr != ""), name+": "+string(resp["result"]))
+				if tc.wantErr != "" {
+					g.Expect(string(resp["result"])).To(ContainSubstring(tc.wantErr))
+					g.Expect(result.Data).To(BeZero())
+					continue
+				}
+				g.Expect(result.Data.Incomplete).To(BeFalse())
+				if name == "read_message" {
+					g.Expect(result.Data.HTML).To(Equal(html))
+				}
+				if name == "download_attachment" {
+					g.Expect(result.Data.Base64).To(Equal(mail.Base64([]byte("abc"))))
+				} else {
+					g.Expect(result.Data.Attachments).To(Equal([]mail.Attachment{{Part: 1, Name: "sample.txt", Type: "text/plain", Size: 3}}))
+				}
+			}
+		})
+	}
+}

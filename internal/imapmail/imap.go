@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	stdmail "net/mail"
@@ -419,12 +420,18 @@ func (a *Adapter) Read(ctx context.Context, account mail.Account, loc mail.Locat
 			return fmt.Errorf("%w (fetch: size mismatch, received %d, expected %d)", mail.ErrUnavailable, received, reported)
 		}
 		if received < reported {
-			return mismatch()
+			// RFC 9051 specifies that RFC822.SIZE SHOULD match BODY[].
+			// Outlook can report a larger value than its literal.
+			// Do not accept a short MIME-looking prefix without checking
+			// the actual end of the same message independently.
+			if account.Provider != mail.ProviderOutlook || !verifiedBodyEnd(c, imap.UID(loc.UID), raw) {
+				return mismatch()
+			}
 		}
 		out, err = mail.ParseContent(raw, metadata(account.ID, loc.Folder, loc.Epoch, rows[0]), part, a.MaxPart)
-		// An undercount is tolerable for a successful, bounded FETCH, but
-		// recovering from a missing MIME delimiter needs independent evidence
-		// that the entire message arrived.
+		// A size estimate discrepancy is tolerable for a successful, bounded
+		// FETCH only when the MIME structure ends correctly. Recovering a
+		// missing delimiter still requires a matching size.
 		if out.MIMEIncomplete && reported != received {
 			out = mail.Content{}
 			if reported == 0 {
@@ -435,6 +442,66 @@ func (a *Adapter) Read(ctx context.Context, account mail.Account, loc mail.Locat
 		return err
 	})
 	return
+}
+
+// verifiedBodyEnd checks the end of a bounded, successfully completed FETCH.
+// A short tail crossing the expected end and a second explicit empty range
+// distinguish an overestimated RFC822.SIZE from an independently readable
+// suffix. A missing range, NIL, wrong offset/UID or rejected command is not
+// evidence of EOF. Both probes use PEEK and never request the full body again.
+func verifiedBodyEnd(c *imapclient.Client, uid imap.UID, raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	tail := raw[len(raw)-min(len(raw), 256):]
+	end := int64(len(raw))
+	got, ok := fetchBodyRange(c, uid, end-int64(len(tail)), int64(len(tail))+1)
+	if !ok || !bytes.Equal(got, tail) {
+		return false
+	}
+	got, ok = fetchBodyRange(c, uid, end, 1)
+	return ok && len(got) == 0
+}
+
+// fetchBodyRange verifies the literal itself, not the estimated RFC822.SIZE.
+func fetchBodyRange(c *imapclient.Client, uid imap.UID, offset, size int64) ([]byte, bool) {
+	if offset < 0 || size < 1 || size > 257 {
+		return nil, false
+	}
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Offset: offset, Size: size}}
+	cmd := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
+	defer cmd.Close()
+	msg := cmd.Next()
+	if msg == nil {
+		return nil, false
+	}
+	var body []byte
+	var gotUID imap.UID
+	var found bool
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		switch item := item.(type) {
+		case imapclient.FetchItemDataUID:
+			gotUID = item.UID
+		case imapclient.FetchItemDataBodySection:
+			if found || !item.MatchCommand(section) || item.Literal == nil {
+				return nil, false
+			}
+			found = true
+			n := item.Literal.Size()
+			if n < 0 || n > size {
+				return nil, false
+			}
+			var err error
+			body, err = io.ReadAll(io.LimitReader(item.Literal, n+1))
+			if err != nil || int64(len(body)) != n {
+				return nil, false
+			}
+		}
+	}
+	if cmd.Next() != nil || cmd.Close() != nil || gotUID != uid || !found {
+		return nil, false
+	}
+	return body, true
 }
 
 func (a *Adapter) Flag(ctx context.Context, account mail.Account, loc mail.Location, flag string, enabled bool) error {
