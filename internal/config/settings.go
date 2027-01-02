@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/orangeboyChen/mail-mcp/internal/callbackorigin"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
 
@@ -82,7 +83,8 @@ func (c *Config) loadStartupSettings() error {
 		return fmt.Errorf("MCP_EVENTS_ALLOWED_CIDRS: %w", err)
 	}
 	c.CallbackPolicy = policy
-	return nil
+	c.CallbackOrigins, err = callbackorigin.Parse(os.Getenv("MCP_EVENTS_CALLBACK_ORIGINS"))
+	return err
 }
 
 func envDefault(name, fallback string) string {

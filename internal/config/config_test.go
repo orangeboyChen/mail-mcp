@@ -59,6 +59,7 @@ func TestStartupSettingsFromEnvironment(t *testing.T) {
 		"MAIL_MCP_METRICS": "true", "MAIL_MCP_TIMEOUT": "30s", "MAIL_MCP_HEARTBEAT": "3m",
 		"MAIL_MCP_POLL_INTERVAL": "45s", "MAIL_MCP_CONNECTIONS": "5", "MAIL_MCP_WATCHERS": "6",
 		"MAIL_MCP_DB_CONNECTIONS": "20", "MCP_EVENTS_ALLOWED_CIDRS": "198.18.0.0/15, 2001:db8::/32",
+		"MCP_EVENTS_CALLBACK_ORIGINS": "https://receiver.example,https://agent.example:54443",
 	}
 	for name := range values {
 		t.Setenv(name, "")
@@ -76,6 +77,7 @@ func TestStartupSettingsFromEnvironment(t *testing.T) {
 	g.Expect(defaults.Watchers).To(Equal(8))
 	g.Expect(defaults.DBConnections).To(Equal(12))
 	g.Expect(defaults.CallbackPolicy).To(BeEmpty())
+	g.Expect(defaults.CallbackOrigins).To(BeEmpty())
 	fakeIP := netip.MustParseAddr("198.18.0.8")
 	g.Expect(defaults.CallbackPolicy.Allowed(fakeIP)).To(BeFalse())
 
@@ -95,6 +97,8 @@ func TestStartupSettingsFromEnvironment(t *testing.T) {
 	g.Expect(cfg.Watchers).To(Equal(6))
 	g.Expect(cfg.DBConnections).To(Equal(20))
 	g.Expect(cfg.CallbackPolicy.Allowed(fakeIP)).To(BeTrue())
+	g.Expect(cfg.CallbackOrigins.MatchesAddress("receiver.example:443")).To(BeTrue())
+	g.Expect(cfg.CallbackOrigins.MatchesAddress("agent.example:54443")).To(BeTrue())
 	g.Expect(cfg.CallbackPolicy.Allowed(netip.MustParseAddr("2001:db8::1"))).To(BeTrue())
 	g.Expect(cfg.CallbackPolicy.Allowed(netip.MustParseAddr("192.168.1.1"))).To(BeFalse())
 
@@ -103,6 +107,7 @@ func TestStartupSettingsFromEnvironment(t *testing.T) {
 		"MAIL_MCP_METRICS": "invalid", "MAIL_MCP_TIMEOUT": "bad", "MAIL_MCP_HEARTBEAT": "9s",
 		"MAIL_MCP_POLL_INTERVAL": "61m", "MAIL_MCP_CONNECTIONS": "0", "MAIL_MCP_WATCHERS": "65",
 		"MAIL_MCP_DB_CONNECTIONS": "3", "MCP_EVENTS_ALLOWED_CIDRS": "invalid",
+		"MCP_EVENTS_CALLBACK_ORIGINS": "https://receiver.example/path",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, value)
