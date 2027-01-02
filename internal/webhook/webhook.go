@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/orangeboyChen/mail-mcp/internal/callbackorigin"
 )
 
 const Limit = 256 << 10
@@ -84,10 +86,17 @@ type Failure struct{ Reason, Detail string }
 func (f *Failure) Error() string { return f.Reason + ": " + f.Detail }
 
 func (p Policy) Dialer(lookup Lookup, dial Dial) Dial {
+	return p.DialerForOrigins(lookup, dial, nil)
+}
+
+func (p Policy) DialerForOrigins(lookup Lookup, dial Dial, origins callbackorigin.List) Dial {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, &Failure{"invalid_address", "callback address is malformed"}
+		}
+		if len(origins) != 0 && !origins.MatchesAddress(address) {
+			return nil, &Failure{"origin_blocked", "callback origin is not configured"}
 		}
 		ips, err := lookup(ctx, "ip", host)
 		if err != nil {
@@ -100,8 +109,8 @@ func (p Policy) Dialer(lookup Lookup, dial Dial) Dial {
 			return nil, &Failure{"dns_empty", "no addresses were returned"}
 		}
 		for _, ip := range ips {
-			if !p.Allowed(ip) {
-				return nil, &Failure{"address_blocked", "DNS result " + ip.String() + " is outside callback network policy"}
+			if !p.Allowed(ip) && !origins.AllowsLAN(address, ip) {
+				return nil, &Failure{"address_blocked", "DNS result is outside callback network policy"}
 			}
 		}
 		var conn net.Conn
@@ -119,11 +128,15 @@ func (p Policy) Dialer(lookup Lookup, dial Dial) Dial {
 }
 
 func New(p Policy, timeout time.Duration, tlsConfig *tls.Config) *http.Client {
+	return NewForOrigins(p, timeout, tlsConfig, nil)
+}
+
+func NewForOrigins(p Policy, timeout time.Duration, tlsConfig *tls.Config, origins callbackorigin.List) *http.Client {
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	return &http.Client{
-		Transport: &http.Transport{DialContext: p.Dialer(net.DefaultResolver.LookupNetIP, (&net.Dialer{Timeout: timeout}).DialContext),
+		Transport: &http.Transport{DialContext: p.DialerForOrigins(net.DefaultResolver.LookupNetIP, (&net.Dialer{Timeout: timeout}).DialContext, origins),
 			TLSClientConfig: tlsConfig, TLSHandshakeTimeout: timeout, MaxResponseHeaderBytes: 16 << 10, DisableKeepAlives: true},
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

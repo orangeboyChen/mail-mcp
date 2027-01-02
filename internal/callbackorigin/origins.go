@@ -4,6 +4,7 @@ package callbackorigin
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -62,4 +63,11 @@ func key(u *url.URL) (string, bool) {
 		return "", false
 	}
 	return net.JoinHostPort(host, port), true
+}
+
+// AllowsLAN grants ordinary private-address resolution only to an explicitly
+// configured exact HTTPS origin. No legacy or unconfigured address opts in.
+func (l List) AllowsLAN(hostPort string, address netip.Addr) bool {
+	ip := address.Unmap()
+	return l.MatchesAddress(hostPort) && ip.Zone() == "" && ip.IsPrivate() && ip.IsGlobalUnicast()
 }

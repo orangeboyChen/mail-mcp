@@ -138,7 +138,7 @@ func run(ctx context.Context, stdio bool, authorize string, setup bool, address 
 	}
 	event := &events.Service{Store: store, Directory: directory, IMAP: imap, Idle: imap, EAS: eas.New(cfg.Timeout, cfg.Heartbeat),
 		Strategy: cfg.Source, Polling: cfg.Polling, PollInterval: cfg.PollInterval, MaxWatchers: cfg.Watchers,
-		Client: webhook.New(cfg.CallbackPolicy, min(cfg.Timeout, 10*time.Second), nil), CallbackOrigins: cfg.CallbackOrigins, Log: log}
+		Client: webhook.NewForOrigins(cfg.CallbackPolicy, min(cfg.Timeout, 10*time.Second), nil, cfg.CallbackOrigins), CallbackOrigins: cfg.CallbackOrigins, Log: log}
 	grant := mcpauth.DirectGrant(cfg.BearerToken)
 	auth := mcpauth.Auth(func(ctx context.Context, id mcpauth.Identity) (bool, error) {
 		if grant == "" || !mcpauth.CredentialEqual(grant, id.Grant) {
