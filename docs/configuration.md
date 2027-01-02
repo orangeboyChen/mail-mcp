@@ -21,6 +21,8 @@ Copy [.env.example](../.env.example) and provide the database URL and encryption
 | `MCP_EVENTS_ALLOWED_CIDRS` | Comma-separated IPv4 and IPv6 exceptions for webhook destinations. Defaults to an empty list. For an intentional Fake-IP route, use `198.18.0.0/15`. |
 | `MCP_EVENTS_CALLBACK_ORIGINS` | Optional comma-separated exact trusted HTTPS callback origins, including port if nondefault, e.g. `https://receiver.example,https://agent.example:54443`. A configured list restricts new subscriptions and all deliveries; unset preserves existing behavior. Keep existing origins in this list to preserve delivery. |
 
+Explicit administrator-configured `MCP_EVENTS_CALLBACK_ORIGINS` origins may resolve to ordinary private LAN addresses (RFC1918 IPv4 or IPv6 ULA). Each exact HTTPS hostname and effective port is checked before DNS resolution, each selected IP is validated, TLS verifies the original hostname, and redirects are refused. Loopback, link-local and other special addresses are not enabled by this policy. With no explicit origins the legacy public-address policy is unchanged. Only configure origins controlled and trusted by the operator.
+
 Set the same startup options on all replicas and restart Mail MCP to apply changes. When upgrading, transfer any custom values from the former Advanced settings section to the corresponding variables.
 
 Open `/admin/` on the configured origin. Mail MCP serves `/mcp` and `/admin/` on port 8081 and binds to loopback by default. [Deployment guide](deployment.md)
