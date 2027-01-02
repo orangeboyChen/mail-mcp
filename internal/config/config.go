@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/orangeboyChen/mail-mcp/internal/callbackorigin"
 	domain "github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/webhook"
 )
@@ -31,6 +32,7 @@ type Config struct {
 	Timeout, Heartbeat, PollInterval      time.Duration
 	Connections, Watchers, DBConnections  int
 	CallbackPolicy                        webhook.Policy
+	CallbackOrigins                       callbackorigin.List
 }
 
 const (

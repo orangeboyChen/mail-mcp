@@ -11,11 +11,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/orangeboyChen/mail-mcp/internal/callbackorigin"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
 	"github.com/orangeboyChen/mail-mcp/internal/mcpauth"
 	"github.com/orangeboyChen/mail-mcp/internal/postgres"
@@ -38,6 +40,7 @@ type Service struct {
 	PollInterval                            time.Duration
 	MaxWatchers                             int
 	Client                                  *http.Client
+	CallbackOrigins                         callbackorigin.List
 	Log                                     *slog.Logger
 	Reconnects, Delivered, Retried, Dropped atomic.Uint64
 	Watchers                                atomic.Int64
@@ -165,6 +168,9 @@ func (s *Service) Request(ctx context.Context, id mcpauth.Identity, method strin
 	target, err := webhook.URL(p.Delivery.URL)
 	if err != nil {
 		return nil, rpcError(-32602, err.Error())
+	}
+	if !unsubscribe && !s.callbackAllowed(target) {
+		return nil, rpcError(-32602, "Callback origin is not configured")
 	}
 	var accounts []mail.Account
 	for _, a := range all {
@@ -355,9 +361,20 @@ func stable(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (s *Service) callbackAllowed(target string) bool {
+	if len(s.CallbackOrigins) == 0 {
+		return true
+	}
+	u, err := url.Parse(target)
+	return err == nil && s.CallbackOrigins.Matches(u)
+}
+
 func (s *Service) post(ctx context.Context, phase string, sub postgres.Subscription, id string, keys [][]byte, body []byte, challenge string) webhook.Outcome {
 	start := time.Now()
-	out := webhook.Post(ctx, s.Client, sub.URL, sub.ID, id, keys, body, challenge)
+	out := webhook.Outcome{Status: http.StatusForbidden, Reason: "origin_blocked", Detail: "callback origin is not configured"}
+	if s.callbackAllowed(sub.URL) {
+		out = webhook.Post(ctx, s.Client, sub.URL, sub.ID, id, keys, body, challenge)
+	}
 	s.Log.InfoContext(ctx, "MCP callback", "request_id", mcpauth.RequestID(ctx), "callback_phase", phase, "http_status", out.Status, "outcome", out.Reason, "error_detail", out.Detail, "duration", time.Since(start))
 	return out
 }

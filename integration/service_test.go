@@ -28,6 +28,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	. "github.com/onsi/gomega"
 	"github.com/orangeboyChen/mail-mcp/internal/app"
+	"github.com/orangeboyChen/mail-mcp/internal/callbackorigin"
 	"github.com/orangeboyChen/mail-mcp/internal/events"
 	"github.com/orangeboyChen/mail-mcp/internal/imapmail"
 	"github.com/orangeboyChen/mail-mcp/internal/mail"
@@ -292,6 +293,12 @@ func TestMailEventsEndToEnd(t *testing.T) {
 	receiver.mu.Lock()
 	receiver.wrong = true
 	receiver.mu.Unlock()
+	origins, err := callbackorigin.Parse("https://agent.example:54443")
+	g.Expect(err).NotTo(HaveOccurred())
+	e.CallbackOrigins = origins
+	g.Expect(string(subscribe(receiver.initial, "wrong", callback.URL+"/unlisted")["error"])).To(ContainSubstring("Callback origin is not configured"))
+	e.CallbackOrigins = nil
+
 	bad := string(subscribe(receiver.initial, "wrong", callback.URL+"/bad")["error"])
 	g.Expect(bad).To(ContainSubstring("-32015"))
 	g.Expect(bad).To(ContainSubstring("challenge_failed"))
